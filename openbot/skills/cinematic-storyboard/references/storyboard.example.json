@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "projectId": "cinematic-demo",
+  "referenceFrames": [
+    { "id": "entry", "path": "images/entry.png", "state": "planned" },
+    { "id": "garden", "path": "images/garden.png", "state": "planned" }
+  ],
+  "chapters": [
+    {
+      "id": "entry-hold", "kind": "still", "start": 0, "end": 1,
+      "from": "entry", "to": "entry", "camera": "Fixed approved entry view",
+      "invariants": ["Keep camera and lighting fixed"],
+      "acceptance": ["Entry remains visible until travel begins"]
+    },
+    {
+      "id": "entry-to-garden", "kind": "transition", "start": 1, "end": 6,
+      "from": "entry", "to": "garden", "camera": "Travel forward toward the central tree",
+      "invariants": ["Paths and buildings retain their world positions"],
+      "acceptance": ["Endpoint matches garden in both playback directions"]
+    },
+    {
+      "id": "garden-hold", "kind": "interactive", "start": 6, "end": 8,
+      "from": "garden", "to": "garden", "camera": "Fixed selection view",
+      "invariants": ["Only selected product layers may change"],
+      "acceptance": ["Final state remains visible when playback completes"]
+    }
+  ]
+}
