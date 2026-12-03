@@ -1,11 +1,73 @@
-import { dirname, join } from "node:path";
+import { stat } from "node:fs/promises";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { z } from "zod";
 import { type McpCallResult, type McpTool, resultText } from "./mcp";
 
-const appSchema = z.enum(["calculator", "notepad", "paint"]);
+const systemApps = {
+  calculator: "calc.exe",
+  notepad: "notepad.exe",
+  paint: "mspaint.exe",
+} as const;
+const installedApps = {
+  word: {
+    executable: "WINWORD.EXE",
+    folders: ["Microsoft Office\\root\\Office16", "Microsoft Office\\Office16"],
+    windowClass: "OpusApp",
+    args: ["/w"],
+  },
+  excel: {
+    executable: "EXCEL.EXE",
+    folders: ["Microsoft Office\\root\\Office16", "Microsoft Office\\Office16"],
+    windowClass: "XLMAIN",
+    args: ["/x"],
+  },
+  chrome: {
+    executable: "chrome.exe",
+    folders: ["Google\\Chrome\\Application"],
+    windowClass: "Chrome_WidgetWin_1",
+    args: ["--new-window", "about:blank"],
+  },
+  vscode: {
+    executable: "Code.exe",
+    folders: ["Microsoft VS Code", "Programs\\Microsoft VS Code"],
+    windowClass: "Chrome_WidgetWin_1",
+    args: ["--new-window"],
+  },
+} as const;
+const appSchema = z.enum([
+  "calculator",
+  "notepad",
+  "paint",
+  "word",
+  "excel",
+  "chrome",
+  "vscode",
+]);
+type InstalledApp = keyof typeof installedApps;
+
+function isInstalledApp(app: z.infer<typeof appSchema>): app is InstalledApp {
+  return Object.hasOwn(installedApps, app);
+}
+
+async function findInstalledExecutable(app: InstalledApp) {
+  const { executable, folders } = installedApps[app];
+  const roots = new Set([
+    process.env.ProgramW6432,
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.LOCALAPPDATA,
+  ]);
+  for (const root of roots) {
+    if (!root || !/^[a-z]:[\\/]/i.test(root)) continue;
+    for (const folder of folders) {
+      const path = win32.join(root, folder, executable);
+      if ((await stat(path).catch(() => undefined))?.isFile()) return path;
+    }
+  }
+}
 const windowSchema = z.object({
   id: z.number().int().positive(),
   pid: z.number().int().positive(),
@@ -22,7 +84,7 @@ const target = { windowId: z.number().int().positive() };
 const observed = { ...target, snapshotId: z.string().uuid() };
 const point = { x: z.number().int(), y: z.number().int() };
 const schemas = {
-  list_windows: z.strictObject({}),
+  list_windows: z.strictObject({ app: appSchema.optional() }),
   open_app: z.strictObject({ app: appSchema }),
   focus_window: z.strictObject(target),
   snapshot: z.strictObject(target),
@@ -46,11 +108,11 @@ const schemas = {
 };
 const descriptions: Record<keyof typeof schemas, string> = {
   list_windows:
-    "Lista ventanas Windows autorizadas y apps disponibles (Calculadora, Bloc de notas y Paint). No es el navegador Linux.",
+    "Lista ventanas reales de Windows, opcionalmente de una sola aplicación autorizada.",
   open_app:
-    "Abre una app Windows autorizada: calculator, notepad o paint. Devuelve sus ventanas reales. No admite comandos ni rutas arbitrarias.",
+    "Abre una app de Windows por ID: calculator, notepad, paint, word, excel, chrome o vscode. Confirma la ventana con windows o list_windows antes de observarla. No admite comandos, rutas, archivos ni URLs.",
   focus_window:
-    "Activa una ventana exacta devuelta por list_windows. Luego llama snapshot antes de actuar.",
+    "Activa la ventana exacta y lee su árbol de accesibilidad en la misma operación. Para una inspección usa el título, texto y hora de este recibo.",
   snapshot:
     "Observa la ventana Windows activa autorizada. Devuelve árbol de accesibilidad con coordenadas de pantalla y snapshotId. Lee el resultado antes de actuar. Cada entrada revalida el árbol inmediatamente y se omite si cambió.",
   click:
@@ -80,20 +142,40 @@ export async function listTools() {
   return WINDOWS_TOOLS.map((t) => ({ ...t }));
 }
 
-// An explicit, narrow initial scope. Adding other desktop apps requires a reviewed policy change.
-const appExecutables = {
+const interactiveExecutables = {
   calculator: ["calculatorapp.exe", "calculator.exe", "calc.exe"],
   notepad: ["notepad.exe"],
   paint: ["mspaint.exe"],
 };
-const allowedExecutables = new Set(Object.values(appExecutables).flat());
+const allowedExecutables = new Set(
+  Object.values(interactiveExecutables).flat(),
+);
+function isAppWindow(window: Window, app: z.infer<typeof appSchema>) {
+  if (!allowedWindow(window)) return false;
+  const executable = window.exe.toLowerCase();
+  return isInstalledApp(app)
+    ? executable === installedApps[app].executable.toLowerCase()
+    : interactiveExecutables[app].includes(executable);
+}
+
+const installedWindowClasses = new Map(
+  Object.values(installedApps).map(({ executable, windowClass }) => [
+    executable.toLowerCase(),
+    windowClass,
+  ]),
+);
+const blockedWindowTitle =
+  /sign.?in|iniciar sesi[oó]n|password|contrase[nñ]a|guardar como|save as|abrir archivo|open file/i;
 export function allowedWindow(window: Window) {
+  const executable = window.exe.toLowerCase();
+  const windowClass = installedWindowClasses.get(executable);
   return (
-    allowedExecutables.has(window.exe.toLowerCase()) &&
+    (windowClass
+      ? window.className === windowClass
+      : allowedExecutables.has(executable)) &&
+    Boolean(window.title.trim()) &&
     window.className !== "#32770" &&
-    !/sign.?in|iniciar sesi[oó]n|password|contrase[nñ]a|guardar como|save as|abrir archivo|open file/i.test(
-      window.title,
-    )
+    !blockedWindowTitle.test(window.title)
   );
 }
 export function permittedKey(key: string) {
@@ -118,6 +200,29 @@ type Observation = {
   at: number;
   text: string;
 };
+function observedControls(text: string, point?: { x: number; y: number }) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[\s│├└─]+/u, ""));
+  return lines.filter((line) =>
+    point
+      ? line.startsWith(`(${point.x},${point.y}) `)
+      : /\[focused\](?:\s|$)/.test(line),
+  );
+}
+
+function sameInputTarget(
+  before: string,
+  after: string,
+  point?: { x: number; y: number },
+) {
+  if (before === after) return true;
+  const previous = observedControls(before, point);
+  const current = observedControls(after, point);
+  return (
+    previous.length === 1 && current.length === 1 && previous[0] === current[0]
+  );
+}
 function desktopTree(raw: string, title: string) {
   let text = raw;
   try {
@@ -178,6 +283,7 @@ export function createWindowsDesktopAdapter(
   ownerId: string,
   backend: Backend,
   now = Date.now,
+  findExecutable = findInstalledExecutable,
 ) {
   let observation: Observation | undefined;
   let queue: Promise<unknown> = Promise.resolve();
@@ -215,6 +321,7 @@ export function createWindowsDesktopAdapter(
     requireForeground(after);
     if (
       JSON.stringify(after.rect) !== JSON.stringify(w.rect) ||
+      after.title !== w.title ||
       after.pid !== w.pid
     )
       throw new Error(
@@ -254,39 +361,107 @@ export function createWindowsDesktopAdapter(
     const schema = schemas[name as keyof typeof schemas];
     if (!schema) throw new Error("Herramienta Windows desconocida.");
     const args = schema.parse(raw) as Record<string, unknown>;
-    if (name === "list_windows")
+    if (name === "list_windows") {
+      const app = appSchema.optional().parse(args.app);
       return {
-        apps: Object.keys(appExecutables),
-        windows: (await backend.windows()).filter(allowedWindow),
+        apps: appSchema.options,
+        windows: (await backend.windows()).filter((window) =>
+          app ? isAppWindow(window, app) : allowedWindow(window),
+        ),
       };
+    }
     if (name === "open_app") {
       observation = undefined;
       const app = appSchema.parse(args.app);
-      const executable = {
-        calculator: "calc.exe",
-        notepad: "notepad.exe",
-        paint: "mspaint.exe",
-      }[app];
+      const installed = isInstalledApp(app);
+      const executable = installed
+        ? await findExecutable(app)
+        : win32.join(
+            process.env.SystemRoot ?? "C:\\Windows",
+            "System32",
+            systemApps[app],
+          );
+      if (!executable)
+        throw new Error(
+          `No se encontró ${app} en sus carpetas de instalación habituales.`,
+        );
+      const before = installed
+        ? new Set((await backend.windows()).map((window) => window.id))
+        : undefined;
       const result = await backend.call("App", {
         mode: "launch_executable",
-        executable: `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\${executable}`,
+        executable,
+        ...(installed ? { args: installedApps[app].args } : {}),
       });
       if (result.isError) throw new Error(result.text);
+      if (before) {
+        for (let attempt = 0; attempt < 24; attempt++) {
+          const windows = (await backend.windows()).filter(
+            (window) => !before.has(window.id) && isAppWindow(window, app),
+          );
+          if (windows.length) return { app, launched: true, windows };
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        return {
+          app,
+          launched: true,
+          windows: [],
+          next: "Windows aceptó el lanzamiento. No se confirmó una ventana nueva; consulta list_windows para esta app antes de reintentar.",
+        };
+      }
       return {
         action: result.text,
-        apps: Object.keys(appExecutables),
+        apps: appSchema.options,
         windows: (await backend.windows()).filter(allowedWindow),
-        next: "Si aún no aparece, lista ventanas. Activa la ventana y llama snapshot.",
+        next: "Si aún no aparece, lista ventanas. Activa la ventana para obtener su observación.",
       };
     }
-    const w = await getWindow(Number(args.windowId));
+    let w = await getWindow(Number(args.windowId));
+    // ControlStatus is the native controller's read-only ownership check. Keep
+    // a recent click on the approval button from consuming the one focus attempt.
     if (name === "focus_window") {
+      const deadline = performance.now() + 12_000;
+      for (;;) {
+        const status = await backend.call("ControlStatus", {});
+        const owner = status.isError
+          ? undefined
+          : z
+              .object({
+                state: z.string(),
+                wait_seconds: z.number().nonnegative(),
+              })
+              .safeParse(JSON.parse(status.text));
+        if (owner?.success && ["ready", "ai"].includes(owner.data.state)) break;
+        const waitMs =
+          owner?.success && owner.data.state === "user"
+            ? Math.max(50, Math.ceil(owner.data.wait_seconds * 1000) + 50)
+            : 0;
+        if (!waitMs || performance.now() + waitMs > deadline)
+          throw new Error(
+            "El escritorio no está disponible para activar la ventana.",
+          );
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+      const current = await getWindow(w.id);
+      if (
+        current.pid !== w.pid ||
+        current.title !== w.title ||
+        current.exe !== w.exe
+      )
+        throw new Error(
+          "La ventana autorizada cambió mientras esperaba el escritorio.",
+        );
+      w = current;
       observation = undefined;
       if (w.foreground) return observe(w, connection.actorId, connection.botId);
       const matches = (await backend.windows()).filter(
         (entry) => entry.title === w.title && allowedWindow(entry),
       );
-      if (!matches.length || matches.some((entry) => entry.pid !== w.pid))
+      if (
+        matches.length !== 1 ||
+        matches[0].id !== w.id ||
+        matches[0].pid !== w.pid
+      )
         throw new Error(
           "Título ambiguo. No se puede activar una ventana con seguridad.",
         );
@@ -295,18 +470,19 @@ export function createWindowsDesktopAdapter(
         name: w.title,
       });
       if (result.isError) throw new Error(result.text);
-      const focused = (await backend.windows()).filter(
-        (entry) =>
-          allowedWindow(entry) &&
-          entry.pid === w.pid &&
-          entry.title === w.title &&
-          entry.foreground,
+      // Windows can acknowledge the switch just before foreground state becomes visible.
+      // Switch only once. Re-check the same handle and process under the desktop lock.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const current = await getWindow(w.id);
+        if (current.pid !== w.pid || current.title !== w.title) break;
+        if (current.foreground)
+          return observe(current, connection.actorId, connection.botId);
+        if (attempt < 4)
+          await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(
+        "Windows no confirmó el foco en la aplicación autorizada.",
       );
-      if (focused.length !== 1)
-        throw new Error(
-          "Windows no confirmó el foco en la aplicación autorizada.",
-        );
-      return observe(focused[0], connection.actorId, connection.botId);
     }
     if (name === "snapshot")
       return observe(w, connection.actorId, connection.botId);
@@ -326,15 +502,16 @@ export function createWindowsDesktopAdapter(
       throw new Error(
         "Snapshot ausente, vencido, consumido o de otra ventana. Observa de nuevo.",
       );
-    if ("x" in args) {
-      const x = Number(args.x),
-        y = Number(args.y);
+    const inputPoint =
+      "x" in args ? { x: Number(args.x), y: Number(args.y) } : undefined;
+    if (inputPoint) {
+      const { x, y } = inputPoint;
       if (
         x <= w.rect[0] + 8 ||
         x >= w.rect[2] - 8 ||
         y <= w.rect[1] + 32 ||
         y >= w.rect[3] - 8 ||
-        !previous.text.includes(`(${x},${y})`)
+        observedControls(previous.text, inputPoint).length === 0
       )
         throw new Error(
           "Usa coordenadas de contenido devueltas por la última observación.",
@@ -346,10 +523,12 @@ export function createWindowsDesktopAdapter(
       );
     if (name === "press_keys" && !(args.keys as string[]).every(permittedKey))
       throw new Error("La secuencia contiene una tecla no permitida.");
-    // Model queues and human approval can outlast a minute. Revalidate the actual UI rather
-    // than relaxing freshness: no input is sent if the inspected tree has changed.
+    // Revalidate the target even when an unrelated toolbar or scrollbar changes during approval.
     const current = await observe(w, connection.actorId, connection.botId);
-    if (current.text !== previous.text)
+    const targetUnchanged = installedWindowClasses.has(w.exe.toLowerCase())
+      ? sameInputTarget(previous.text, current.text, inputPoint)
+      : current.text === previous.text;
+    if (!targetUnchanged)
       return {
         actionSkipped: true,
         reason:

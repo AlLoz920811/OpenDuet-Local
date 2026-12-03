@@ -9,6 +9,15 @@ import {
 } from "./model-budget";
 import { budgetedModelFetch, ModelInputBudgetError } from "./model-fetch";
 
+test("la representación visual de Vertex conserva el presupuesto de imagen y contabiliza el texto", () => {
+  const image = {inlineData: {mimeType:"image/jpeg",data:"A".repeat(96000)}};
+  const tokens = estimateTokens(image);
+  expect(tokens).toBeGreaterThanOrEqual(4096);
+  expect(tokens).toBeLessThan(4200);
+  expect(estimateTokens({ ...image, text:"a".repeat(6000) })).toBeGreaterThan(tokens+1900);
+  expect(estimateTokens({inlineData:{mimeType:"text/plain",data:"A".repeat(96000)}})).toBeGreaterThan(30000);
+});
+
 function fakeBudget(
   overrides: Partial<ReturnType<typeof modelBudgetPolicy>> = {},
 ) {
@@ -98,6 +107,15 @@ describe("model token admission", () => {
     expect(
       retryAfterMs({ "retry-after": "Thu, 01 Jan 1970 00:01:00 GMT" }, 1_000),
     ).toBe(59_000);
+  });
+
+  test("agent admission can switch providers during a provider quota cooldown", async () => {
+    const { budget, waits } = fakeBudget({ maxWaitMs: 0 });
+    budget.observe({ "retry-after": "75" }, 429);
+    await expect(budget.reserve(100, undefined, true)).rejects.toMatchObject({ statusCode: 429 });
+    expect(waits).toEqual([]);
+    await budget.reserve(100);
+    expect(waits).toEqual([75_000]);
   });
 
   test("failed attempts still consume quota and missing retry headers cannot cause a retry storm", async () => {
@@ -216,6 +234,15 @@ test("compaction retains instructions and the complete current turn while preser
 test("estimates handle non-Latin text and binary media without serializing bytes", () => {
   expect(estimateTokens("中文")).toBeGreaterThan(estimateTokens("ab"));
   expect(estimateTokens(new Uint8Array(1_000_000))).toBe(4096);
+  const jpg = "A".repeat(153460);
+  const file = { type: "file", mediaType: "image/jpeg", data: jpg };
+  const image = { type: "image", source: { type: "data", value: jpg, mimeType: "image/jpeg" } };
+  for (const part of [file, image]) {
+    expect(estimateTokens(part)).toBeGreaterThanOrEqual(4096);
+    expect(estimateTokens(part)).toBeLessThan(4200);
+    expect(estimateTokens([part, part, {type:"text",text:"Describe ambas"}])).toBeGreaterThan(8192);
+  }
+  expect(estimateTokens({ type: "text", text: jpg })).toBeGreaterThan(50_000);
 });
 
 describe("soft history budget", () => {
@@ -371,10 +398,13 @@ test("oversized direct input reports only numeric diagnostics before quota or pr
     "openai",
     "synthetic",
     "synthetic",
-    (async () => {
-      providerCalls++;
-      return new Response();
-    }) as typeof fetch,
+    Object.assign(
+      async () => {
+        providerCalls++;
+        return new Response();
+      },
+      { preconnect: fetch.preconnect },
+    ),
     {},
     budget,
   );
@@ -396,6 +426,9 @@ test("oversized direct input reports only numeric diagnostics before quota or pr
   expect(error.inputTokenLimit).toBe(300);
   expect(error.message).toContain("antes de reintentar");
   expect(error.message).not.toContain("private-synthetic-content");
+  expect(budget.snapshot().requestBreakdown?.currentTurn).toBeGreaterThan(300);
+  expect(budget.snapshot().requestBreakdown?.outputReserve).toBe(1024);
+  expect(JSON.stringify(budget.snapshot())).not.toContain("private-synthetic-content");
   expect(providerCalls).toBe(0);
   expect(budget.snapshot().requests).toBe(0);
   expect(budget.snapshot().queued).toBe(0);

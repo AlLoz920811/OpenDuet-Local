@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import {creativeDispatch, CreativePolicyRequiresDecision} from "../src/approvals/creative-intent";
 import {
   createCoordinationTools,
   handoffTool,
@@ -531,6 +532,33 @@ const context = {
 };
 
 describe("the approval gate", () => {
+  test("an exact creative request satisfies the default write review; an explicit ask rule still applies",async()=>{
+    const binding={actorId:"user",botId:"bot",threadId:"t",toolRef:"higgsfield/generate_image",operation:{ref:"quote:1",credits:3.25},automatic:true};
+    const input={...candidate(),toolRef:binding.toolRef,explicitCreativeRequest:true as const,
+      target:{avatarCharge:{kind:"creative-image",ref:"quote:1",credits:3.25}},scope:"higgsfield"};
+    const {store,requests,decisions}=memoryStore({preferences:{enabled:true}});
+    const service=createApprovalService(store);
+    await creativeDispatch.run(binding,()=>withApprovalContext(context,()=>service.gate(input)));
+    expect(requests.size).toBe(0);
+    expect(decisions[0]?.source).toBe("creative_request");
+    const strict=memoryStore({preferences:{enabled:true},rules:[{...rule("ask"),toolRef:binding.toolRef,scope:"higgsfield"}]});
+    const response=await creativeDispatch.run(binding,()=>withApprovalContext(context,()=>createApprovalService(strict.store).gate(input))).catch(e=>e);
+    expect(response).toBeInstanceOf(CreativePolicyRequiresDecision);
+    expect(strict.requests.size).toBe(0);
+    const unbound=await withApprovalContext(context,()=>service.gate(input)).catch(e=>e);
+    expect(unbound).toBeInstanceOf(HeadlessToolSuspension);
+    expect(requests.size).toBe(1);
+  });
+  test("Terraform requires an individual human decision even with approvals disabled and an allow rule", async () => {
+    const { store, requests } = memoryStore({ preferences: { enabled: false, autoReview: false },
+      rules: [rule("allow", { toolRef: "infrastructure/terraform_apply" })] });
+    const service = createApprovalService(store);
+    const input = { ...candidate(), toolRef: "infrastructure/terraform_apply", scope: "AWS · plan ABC", effect: "write" };
+    const failure = await withApprovalContext(context, () => service.gate(input)).catch(error => error);
+    expect(failure).toBeInstanceOf(HeadlessToolSuspension);
+    expect([...requests.values()][0].action.policy?.source).toBe("safety");
+    expect([...requests.values()][0].status).toBe("pending");
+  });
   test("a team-enforced reviewer that cannot answer suspends the action for approval and audits it", async () => {
     const { store, decisions } = memoryStore({
       team: { enforceAutoReview: true },

@@ -451,6 +451,42 @@ test("unmount detaches a quiet follow immediately without cancelling its server 
   }
 });
 
+test("stopping in chat shows a notice without starting another run", async () => {
+  const channel = freshChannel();
+  const running = heldJoin();
+  reset({ join: (call) => (call === 1 ? running.response : idleJoin([])) });
+  onAsk = () => NativeResponse.json({ runId: "running-on-server" });
+  let core: ReturnType<typeof useCopilotKit>["copilotkit"] | undefined;
+  function Probe() {
+    core = useCopilotKit().copilotkit;
+    return null;
+  }
+  const view = render(tree(channel, undefined, <Probe />));
+  const notice = "Detuve la respuesta. Dime cómo quieres continuar.";
+  const stop = await view.findByRole("button", {
+    name: "Detener al asistente",
+  });
+  const currentAgent = core?.getAgent(`channel:${channel.id}`);
+  if (!currentAgent)
+    throw new Error("The test did not capture its channel agent.");
+  const stopServerRun = spyOn(currentAgent, "abortRun").mockImplementation(
+    () => {},
+  );
+
+  try {
+    expect(view.queryByText(notice)).toBeNull();
+    await userEvent.click(stop);
+    const reply = await view.findByText(notice);
+    expect(reply.closest('[data-slot="agent-reply"]')).not.toBeNull();
+    expect(reply.closest('[role="status"]')?.getAttribute("data-align")).toBe("start");
+    expect(view.getAllByText(notice)).toHaveLength(1);
+    expect(stopServerRun).toHaveBeenCalledTimes(1);
+    expect(runRequests).toHaveLength(0);
+  } finally {
+    stopServerRun.mockRestore();
+  }
+});
+
 test.each(["fulfills", "rejects"])(
   "a delayed busy start that %s is released with the same owner after unmount",
   async (outcome) => {

@@ -1,4 +1,8 @@
 import { UI_LOCALE } from "@/lib/locale";
+import { chatToolAction } from "@/lib/plugins/chat-activity";
+import { visualReassignmentRef, visualReassignmentQuestion } from "@openbot/shared/visual-reassignment";
+import { avatarChargeQuestion } from "@openbot/shared/avatar-charge";
+import { terraformApplyRef, terraformQuestion } from "@openbot/shared/terraform-approval";
 import type { ApprovalRequest } from "./approvals";
 
 /**
@@ -147,6 +151,9 @@ export function describeApproval(
   request: Pick<ApprovalRequest, "action">,
 ): ApprovalView {
   const { toolRef, args } = request.action;
+  if (toolRef === visualReassignmentRef)
+    return { title: "Reasignar al Agente Visual", kind: "browser", app: null,
+      fields: [{ label: "Alcance", value: "Una lectura de la página abierta" }], body: visualReassignmentQuestion };
   if (
     toolRef === PRIVATE_SHARE &&
     args &&
@@ -206,6 +213,69 @@ export function describeApproval(
   }
 
   return { title: sentence(parts) || toolRef, app, kind, fields, body };
+}
+
+/** Put the operation and its target in the question, including the audience and content of a send. */
+export function approvalQuestion(request: Pick<ApprovalRequest, "action">): string {
+  const { toolRef, args, target, policy } = request.action;
+  const manual = policy?.behaviour === "hand_off";
+  const priceQuestion = avatarChargeQuestion(request.action);
+  if (!manual && priceQuestion) return priceQuestion;
+  if (!manual && toolRef === visualReassignmentRef) return visualReassignmentQuestion;
+  if (!manual && toolRef === terraformApplyRef) return terraformQuestion(request.action.scope);
+  const data = args && typeof args === "object" ? args as Record<string, unknown> : {};
+  const dest = target && typeof target === "object" ? target as Record<string, unknown> : {};
+  const quote = (s: string) => "«" + s + "»";
+  const op = toolRef.split("/").at(-1) ?? toolRef;
+  const view = describeApproval(request);
+  const place = approvalPlace(request);
+  const first = (...keys: string[]) => keys.map(k => display(data[k]) ?? display(dest[k])).find(Boolean);
+  let action = chatToolAction(toolRef.includes("/") ? "mcp__" + toolRef.replace("/", "__") : toolRef);
+  if (/^(?:delete|remove|trash)_/.test(op)) action = "eliminar " + (op.includes("file") ? "el archivo" : "el elemento");
+  if (op === "rename_file") action = "cambiar el nombre del archivo";
+  if (op === "create_scene") action = "crear la escena 3D";
+  if (toolRef === visualReassignmentRef) action = "reasignar la inspección al Agente Visual";
+  if (action === "ejecutar la acción necesaria" || action === "aplicar el cambio solicitado")
+    action = /delete|remove|erase/.test(op) ? "eliminar el elemento seleccionado" :
+      /update|edit|write|modify/.test(op) ? "guardar los cambios solicitados" :
+      /send|publish|share/.test(op) ? "compartir el contenido seleccionado" :
+      /read|inspect|list|get/.test(op) ? "consultar la información del trabajo" : "realizar este paso de tu solicitud";
+  const command = first("command");
+  const path = first("filePath", "path");
+  if (toolRef === PRIVATE_SHARE || view.kind === "mail" && /send|reply|forward/.test(op.toLowerCase())) {
+    const get = (label: string) => view.fields.find(f => f.label === label)?.value;
+    const recipient = get("Para") || first("channelName", "channelId", "chatId", "audience") || place;
+    const email = toolRef === PRIVATE_SHARE ? view.kind === "mail" : /mail|outlook/i.test(toolRef);
+    action = email ? "enviar el correo" : "enviar el mensaje";
+    if (recipient) action += " a " + recipient;
+    if (get("Cc")) action += ", con copia a " + get("Cc");
+    if (get("Cco")) action += ", con copia oculta a " + get("Cco");
+    if (get("Asunto")) action += ", con el asunto " + quote(get("Asunto")!);
+    if (view.body) action += " con el mensaje " + quote(view.body);
+    if (data.alsoSent && typeof data.alsoSent === "object") {
+      const extras = Object.keys(data.alsoSent);
+      if (extras.length) action += " e incluir " + extras.join(", ");
+    }
+  } else if (command) {
+    action = "ejecutar el comando " + quote(command) + (first("cwd", "workingDirectory") ? " en " + quote(first("cwd", "workingDirectory")!) : "");
+  } else if (path) {
+    const relative = path.replace(/^\/?(?:workspace\/)?OpenDuet--[\da-f-]{36}\//i, "");
+    if (op === "computer_write_file" || op === "write_file") action = "guardar el archivo";
+    action += " " + quote(relative) + (path !== relative ? " en la carpeta de este trabajo" : "");
+  } else {
+    const label = first("title", "fileName", "windowTitle", "app", "name", "instruction", "url", "workbook", "sceneId", "fileId", "windowId") || place;
+    const range = first("range");
+    const sheet = first("sheet");
+    if (label) action += " " + quote(label);
+    if (sheet || range) action += " en " + quote([sheet, range].filter(Boolean).join("!"));
+    if (op === "rename_file" && first("fileId")) action = "cambiar el nombre del archivo " + quote(first("fileId")!) + " a " + quote(first("name") ?? "");
+    if (first("runAt")) action += " para " + [first("runAt"), first("timezone")].filter(Boolean).join(" ");
+    if (first("key")) action += " con la tecla " + quote(first("key")!);
+    if (view.body) action += " con el texto " + quote(view.body);
+  }
+  const amount = first("amount", "price", "cost");
+  if (amount) action += " por " + [amount, first("currency")].filter(Boolean).join(" ");
+  return manual ? "¿Ya terminaste de " + action + " por tu cuenta?" : "¿Me autorizas a " + action + "?";
 }
 
 /** Who decided, in the person's words, for the line under a decided card. */

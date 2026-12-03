@@ -1,5 +1,31 @@
 import { describe, expect, test } from "bun:test";
-import { historyOrEmpty, isMissingThread } from "../src/thread-history";
+import { historyOrEmpty, isMissingThread, recoverDeliveryMessages } from "../src/thread-history";
+
+test("restores a failure and its later verified delivery to their own turns using persisted receipts", () => {
+  const run = crypto.randomUUID();
+  function turn(callId: string, status: "failed" | "completed", text: string) {
+    return [
+      { id: "user-"+callId, role:"user",content:"Continuar" },
+      { id: "plan-"+callId, role:"assistant", toolCalls:[{id:callId,name:"resume_multi_agent_workflow",args:{}}] },
+      { id: "receipt-"+callId, role:"tool", toolCallId:callId, content:JSON.stringify(JSON.stringify({
+        id:run,status,delivery:{phase:status,text},
+      })) },
+    ];
+  }
+  const failed = turn("one","failed","Sin verificar");
+  const complete = turn("two","completed","Listo");
+  const replaced = { id:"delivery",role:"assistant",content:"Listo" };
+  const next = { id:"other-message",role:"assistant",content:"Una respuesta normal" };
+  const current = [...failed,replaced,...complete];
+  const recovered = recoverDeliveryMessages(current);
+  expect(recovered.map(m => m.id)).toEqual([...failed.map(m=>m.id),"delivery-receipt-one",...complete.map(m=>m.id),"delivery-receipt-two"]);
+  expect(recovered[3]!.content).toBe("Sin verificar");
+  expect(recovered.at(-1)!.content).toBe("Listo");
+  expect(recoverDeliveryMessages(recovered)).toBe(recovered);
+  const intact = [...current,next];
+  expect(recoverDeliveryMessages(intact)).toBe(intact);
+  expect(current[3]).toBe(replaced);
+});
 
 /**
  * Reading history on a thread the platform has never seen.

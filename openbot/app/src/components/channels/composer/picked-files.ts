@@ -84,11 +84,11 @@ export function screenPickedFiles(
       continue;
     }
 
-    if (kind === "image" && file.size > MAX_IMAGE_BYTES) {
+    if ((kind === "image" || kind === "media") && file.size > MAX_IMAGE_BYTES) {
       rejected.push(
         reject(
           file,
-          `La imagen «${file.name}» supera el límite de ${formatBytes(MAX_IMAGE_BYTES)}.`,
+          `${kind === "image" ? "La imagen" : "El archivo multimedia"} «${file.name}» supera el límite de ${formatBytes(MAX_IMAGE_BYTES)}.`,
         ),
       );
       continue;

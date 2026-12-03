@@ -1,3 +1,4 @@
+import { MAX_FILE_LIST_PAGE } from "@openbot/shared/file-list";
 import type {
   BrowserChallenge,
   ComputerControlState,
@@ -207,7 +208,12 @@ export type ActionResult = {
 };
 
 /** Absent path means the whole workspace. */
-export type ListFilesInput = { path?: string };
+export const listFilesInputSchema = z.strictObject({
+  path: z.string().trim().min(1).optional(),
+  limit: z.number().int().min(1).max(MAX_FILE_LIST_PAGE).optional(),
+  cursor: z.string().min(1).max(255).optional(),
+});
+export type ListFilesInput = z.infer<typeof listFilesInputSchema>;
 
 /** One thing in the workspace. Folders included, so a Bot can see the shape, not just the leaves. */
 export type WorkspaceEntry = {
@@ -220,8 +226,9 @@ export type WorkspaceEntry = {
 export type ListFilesResult = {
   path: string;
   entries: WorkspaceEntry[];
-  /** True when there was more in the workspace than the listing describes. */
+  /** True when there are more immediate children in the same directory. */
   truncated: boolean;
+  nextCursor?: string;
 };
 
 export const readFileInputSchema = z.strictObject({
@@ -256,6 +263,7 @@ export type ReadFileResult = {
  */
 export type RunCommandInput = {
   command: string;
+  operationKey?: string;
   projectPaths?: string[];
   instructionsRevision?: string;
   /** Capped by the computer. Absent takes its default. */
@@ -301,6 +309,7 @@ export type WriteFileResult = {
   path: string;
   bytes: number;
   appended: boolean;
+  downloadUrl?: string;
 };
 
 /**

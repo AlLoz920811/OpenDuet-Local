@@ -92,6 +92,24 @@ function typeInto(container: HTMLElement, words: string) {
   });
 }
 
+test("Enter admits three separate board drafts during a pending acknowledgement and ignores key repeat", async () => {
+  const seen: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  const { container } = render(<Composer compact successiveSubmissions onSubmit={draft => {
+    seen.push(draft.text);
+    return gate.promise;
+  }} />);
+  const editor = container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  for (const words of ["primera", "segunda", "tercera"]) {
+    await act(async () => { typeInto(container, words); });
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+    fireEvent.keyDown(editor, { key: "Enter" });
+  }
+  expect(seen).toEqual(["primera", "segunda", "tercera"]);
+  expect(typedText(container)).toBe("");
+  await act(async () => gate.resolve());
+});
+
 test("a failed send puts the words back rather than throwing at nobody", async () => {
   const send = deferredSend();
   const { container, getByLabelText } = render(

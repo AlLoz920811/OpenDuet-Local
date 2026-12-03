@@ -31,7 +31,11 @@ export function readToolName(
   running: ToolState = false,
 ): ToolName {
   const own = ownToolLabel(name, running === true);
-  if (own) return { label: running === "plain" ? humanise(name) : own };
+  if (own)
+    return {
+      label:
+        running === "plain" ? (OWN_TOOLS[name]?.plain ?? humanise(name)) : own,
+    };
   const parts = name.split("__");
   // Not an MCP name and not one of this deployment's: still never the bare identifier.
   if (parts.length < 3 || parts[0] !== "mcp") return { label: humanise(name) };
@@ -121,7 +125,17 @@ export function readToolName(
  * The morning brief draws a card of its own, but the pill under the header's orb names it while it
  * runs, and its own line reads the words from here so the two cannot drift apart.
  */
-const OWN_TOOLS: Record<string, { running: string; done: string }> = {
+const OWN_TOOLS: Record<string, { running: string; done: string; plain?: string }> = {
+  perform_workflow_action: {
+    running: "Gestionando la acción delegada",
+    done: "Gestionó la acción delegada",
+    plain: "Gestionar la acción delegada",
+  },
+  load_tools: {
+    running: "Cargando herramientas",
+    done: "Cargó herramientas",
+    plain: "Cargar herramientas",
+  },
   [SHOW_APP_ACCESS_TOOL]: {
     running: "Revisando tus apps",
     done: "Revisé tus apps",
@@ -169,6 +183,16 @@ const PERSONAL_TOOLS: Record<
   string,
   { running: string; done: string; plain: string; waiting?: string }
 > = {
+  focus_window: {
+    running: "Enfocando una ventana",
+    done: "Enfocó una ventana",
+    plain: "Enfocar una ventana",
+  },
+  list_windows: {
+    running: "Buscando ventanas abiertas",
+    done: "Consultó las ventanas abiertas",
+    plain: "Consultar las ventanas abiertas",
+  },
   gmail_search_messages: {
     running: "Buscando en tu correo",
     done: "Busqué en tu correo",

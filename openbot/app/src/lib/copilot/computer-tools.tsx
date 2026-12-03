@@ -1,3 +1,4 @@
+import { FILE_LIST_DESCRIPTION, MAX_FILE_LIST_PAGE } from "@openbot/shared/file-list";
 import { z } from "zod";
 import {
   FILE_READ_RANGE_DESCRIPTION,
@@ -599,17 +600,13 @@ export function ComputerTools() {
   useFrontendTool({
     available: offered.computer,
     name: "computer_list_files",
-    description:
-      "List what is in your workspace: every file and folder you have saved, with sizes. Call this " +
-      "FIRST when you are asked what files you have, or before reading a file whose exact name you " +
-      "are not sure of. Never guess a filename.",
+    description: FILE_LIST_DESCRIPTION,
     parameters: z.object({
-      path: z
-        .string()
-        .optional()
-        .describe("Optional folder to list. Omit for the whole workspace."),
+      path: z.string().trim().min(1).optional(),
+      limit: z.number().int().min(1).max(MAX_FILE_LIST_PAGE).optional(),
+      cursor: z.string().min(1).max(255).optional(),
     }),
-    handler: async (input: { path?: string }) => {
+    handler: async (input: { path?: string; limit?: number; cursor?: string }) => {
       const computerId = bot.current;
       const result = await callComputer(computerId, "/files/list", {
         method: "POST",
@@ -702,9 +699,10 @@ export function ComputerTools() {
     description: PROJECT_INSTRUCTIONS_DESCRIPTION,
     parameters: z.object({
       paths: projectPaths,
+      directory: z.boolean().optional(),
       shell: z.boolean().optional(),
     }),
-    handler: (input: { paths: string[]; shell?: boolean }) =>
+    handler: (input: { paths: string[]; shell?: boolean; directory?: boolean }) =>
       callComputer(bot.current, "/files/project-instructions", {
         method: "POST",
         body: input,

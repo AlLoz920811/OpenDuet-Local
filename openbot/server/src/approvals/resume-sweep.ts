@@ -1,4 +1,5 @@
 import { HeadlessToolSuspension } from "@openbot/toolkit/headless-tools";
+import { ThreadLockBusyError } from "@openbot/toolkit/lease";
 import type { TurnRunner } from "@openbot/toolkit/run-turn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -61,6 +62,7 @@ export function createApprovalResumeTick(deps: {
         kind: "approval.resume",
         owner: approvalOwner,
         leaseMs: 15 * 60_000,
+        serialBy: "threadId",
         limit: 1,
       });
       if (!item) return;
@@ -273,6 +275,19 @@ export function createApprovalResumeTick(deps: {
           );
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
+        // A busy thread has not begun its continuation. The action receipt is
+        // already durable; leave it for the same ticket after the holder exits.
+        if (error instanceof ThreadLockBusyError) {
+          await approvalQueue.release({
+            kind: item.kind,
+            key: item.key,
+            owner: approvalOwner,
+            delayMs: 1000,
+            reason,
+            unstarted: true,
+          });
+          return;
+        }
         // The queue will not hand this item out again, so the conversation hears now or never.
         if (abandon && item.attempts >= DEFAULT_MAX_ATTEMPTS) {
           try {

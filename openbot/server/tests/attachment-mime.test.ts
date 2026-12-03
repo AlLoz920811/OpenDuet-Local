@@ -2,6 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { classifyAttachment, namesNoFormat } from "@openbot/shared/attachments";
 import { sniffMimeType } from "../src/channels/attachment-mime";
 
+test("creative uploads accept actual audio/video signatures and reject renamed text", () => {
+  const mp4 = Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 1]);
+  const wav = Buffer.from("RIFF....WAVEfmt ");
+  const mp3 = Buffer.from("ID3test-file");
+  expect(sniffMimeType(mp4, "video/mp4")).toBe("video/mp4");
+  expect(sniffMimeType(wav, "audio/wav")).toBe("audio/wav");
+  expect(sniffMimeType(wav, "audio/x-wav")).toBe("audio/wav");
+  expect(sniffMimeType(mp3, "audio/mpeg")).toBe("audio/mpeg");
+  for (const mime of ["video/mp4", "audio/wav", "audio/mpeg"])
+    expect(sniffMimeType(Buffer.from("<script>alert(1)</script>"), mime)).toBe("application/octet-stream");
+});
+
 /**
  * `claimed` here is `file.type` from the uploading client — a value this
  * server later serves back as the `Content-Type` header on its own origin.

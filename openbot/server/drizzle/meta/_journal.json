@@ -498,6 +498,41 @@
       "when": 1794958397974,
       "tag": "0070_one_time_routines",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1795600196430,
+      "tag": "0071_openduet_saved_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1795613962236,
+      "tag": "0072_channel_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1795814384869,
+      "tag": "0073_chat_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1795998665765,
+      "tag": "0074_workspace_command_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796331942962,
+      "tag": "0075_openduet_thread_history_index",
+      "breakpoints": true
     }
   ]
 }

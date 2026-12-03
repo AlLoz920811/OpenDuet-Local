@@ -1,4 +1,8 @@
 import { connectAppRefusal } from "@openbot/shared/connect-prompt";
+import { matchesPortraitCharge, quotedPortrait } from "../../openduet/multiagent/portrait-plan";
+import { matchesCreativeImageCharge, quotedCreativeImage } from "../../openduet/multiagent/creative-image-order";
+import { matchesCreativeDispatch } from "../../approvals/creative-intent";
+import { chargeRefMatches, isVideoPreflight, submitQuotedVideo, timelineQuoteOrder, type TimelineOrder } from "../../openduet/multiagent/avatar-plan";
 import type { OutlookMessageBody } from "@openbot/shared/outlook-table";
 import { and, eq } from "drizzle-orm";
 import { currentApprovalContext } from "../../approvals/types";
@@ -16,6 +20,7 @@ import {
   vendorNameOf,
 } from "../../db/schema";
 import { classifyTool, tokenHeaderFor } from "../catalogue";
+import { isCreativeTextVideoQuote } from "../creative-media-models";
 import { VERSION_ARG } from "../composio";
 import { inspectToolArguments } from "../content-governance";
 import {
@@ -28,7 +33,16 @@ import {
 } from "../outlook-rest";
 import { shareTargetOf } from "../share-target";
 import type { AccountMode } from "../shared-accounts";
+import { isPrivateAnimationRef, privateUpload, putPrivateImage, retryMediaRead, sentMedia, uploadedImageId, type PrivateMediaKind } from "../private-animation-image";
 import { transportFor } from "../transport";
+import {
+  higgsfieldCreativeQuestion,
+  isHiggsfieldCreativeQuote,
+  narrationOrder,
+  narrationRef,
+  submitQuotedNarration,
+  type NarrationCharge,
+} from "../higgsfield-creative";
 import type { StoreContext } from "./context";
 import {
   effectiveUrl,
@@ -53,6 +67,13 @@ export function callMethods(context: StoreContext) {
     brokerProvider,
   } = context;
   return {
+    async googleRouteMapKey(actorId: string, botId: string) {
+      const decision = await this.decide("mcp", "google-routes/compute_route_with_traffic", botId);
+      if (!decision.allowed) return;
+      const { row, entry, access } = await requireServer("google-routes");
+      return (await connectionTokenFor(row, entry, actorId, access)).token;
+    },
+
     /**
      * May this Bot use this plugin?
      *
@@ -111,6 +132,15 @@ export function callMethods(context: StoreContext) {
       outlookArchive?: { cursor: string | null };
       /** An authenticated browser requested an archived Outlook message. */
       outlookViewer?: true;
+      avatarQuote?: true;
+      mediaThreadId?: string;
+      imageWorkflowId?: string;
+      narrationWorkflowId?: string;
+      narrationCharge?: NarrationCharge;
+      creativeMediaQuestion?: string;
+      creativeMediaPreflight?: true;
+      avatarCharge?: { credits: number; seconds: number; ref: string; order?:TimelineOrder } | {kind:"portrait"|"creative-image";credits:number;ref:string;digest:string};
+      animatorImage?: { threadId: string; attachmentId: string; kinds?: readonly PrivateMediaKind[] };
     }): Promise<{
       text: string;
       isError: boolean;
@@ -191,15 +221,55 @@ export function callMethods(context: StoreContext) {
         )
         .limit(1);
 
-      const effect = classifyTool(
+      const quoteParams = input.args.params;
+      const motionTextVideoQuote = input.creativeMediaPreflight && input.ref === "higgsfield/generate_video" &&
+        isCreativeTextVideoQuote(quoteParams);
+      const safeQuote = motionTextVideoQuote || input.avatarQuote && (
+        (input.ref === "higgsfield/generate_image" && !!(quotedCreativeImage(quoteParams) ?? quotedPortrait(quoteParams))) ||
+        (input.ref === "higgsfield/generate_video" && isVideoPreflight(quoteParams)));
+      const charge = input.avatarCharge;
+      if ((input.avatarQuote && !safeQuote) || (input.creativeMediaPreflight && input.ref === "higgsfield/generate_video" && !motionTextVideoQuote) || (charge && !(Number.isFinite(charge.credits) && charge.credits > 0 &&
+        ("kind" in charge ? input.ref === "higgsfield/generate_image" && (charge.kind==="creative-image" ? matchesCreativeImageCharge(quoteParams,charge) : matchesPortraitCharge(quoteParams, charge)) :
+        input.ref === "higgsfield/generate_video" && chargeRefMatches(quoteParams, charge.ref) &&
+        (charge.seconds === 3 || (charge.seconds === 10 && charge.order && timelineQuoteOrder({...charge.order,get_cost:true})))))))
+        throw new Error("La solicitud no coincide con la cotización.");
+      const creativeQuote = advertised.length > 0 && isHiggsfieldCreativeQuote(input.ref, input.args);
+      const narration = input.narrationCharge;
+      if (input.narrationWorkflowId && (input.ref !== narrationRef || !input.mediaThreadId ||
+          input.initiator?.kind !== "person" || input.credentialActorId || (!creativeQuote && !narration)))
+        throw new Error("No se pudo vincular la voz al trabajo de este chat.");
+      if (narration && (!input.narrationWorkflowId || !options.approvalGate ||
+          !Number.isFinite(narration.credits) || narration.credits <= 0 ||
+          !narrationOrder({ params: narration.order }) ||
+          !chargeRefMatches(quoteParams, narration.ref) || Object.keys(input.args).length !== 1 ||
+          !/^quote:[A-Za-z0-9_-]{1,200}$/.test(narration.ref)))
+        throw new Error("La voz solicitada no coincide con la cotización guardada.");
+      const effect = safeQuote || creativeQuote ? "read" : classifyTool(
         entry,
         toolName,
         advertised.length > 0,
         advertised[0]?.effect,
       );
 
+      if (input.ref === "higgsfield/generate_video") {
+        let params: unknown = input.args.params;
+        if (typeof params === "string") {
+          try { params = JSON.parse(params); } catch { params = null; }
+        }
+        if (!params || typeof params !== "object" || Array.isArray(params) || !Object.keys(params).length)
+          throw new PluginRefusedError("La generación requiere los parámetros del video antes de solicitar aprobación.",null);
+      }
+      const binding = input.animatorImage;
+      const privateOperation = isPrivateAnimationRef(input.ref) && ["openduet", "your-agent"].includes(input.botId);
+      if (privateOperation !== Boolean(binding) || (binding && (input.initiator?.kind !== "person" || input.credentialActorId)))
+        throw new PluginRefusedError("La carga privada requiere un especialista autorizado y un adjunto enviado en el mismo chat.", null);
+      const image = binding ? await sentMedia(database, {actorId:input.actorId, threadId:binding.threadId}, binding.attachmentId, binding.kinds ?? ["image"]) : undefined;
+      const mediaType = image?.mime.split("/")[0];
+      const previousMedia = binding ? await uploadedImageId(database,input.actorId,input.botId,binding.threadId,binding.attachmentId) : undefined;
+      if (binding && input.ref !== privateUpload && !previousMedia) throw new PluginRefusedError("Primero sube el adjunto de este trabajo.", null);
+      const privateArgs = image ? (input.ref === privateUpload ? {filename:image.filename,content_type:image.mime,method:"upload_url"} : {type:mediaType,media_id:previousMedia}) : undefined;
       const args = withoutEmptyOptionals(
-        input.args,
+        privateArgs ?? input.args,
         advertised[0]?.inputSchema as Record<string, unknown> | undefined,
       );
       // Resolve "in this chat" before both approval and execution, from the authenticated
@@ -510,14 +580,26 @@ export function callMethods(context: StoreContext) {
        * asked about exactly as before.
        */
       const gateApp = access.credential === "brokered" ? app : null;
+      const creativeQuestion = effect === "write"
+        ? input.creativeMediaQuestion ?? (narration
+          ? `¿Autorizas generar una sola locución para el reel por ${narration.credits} créditos?`
+          : higgsfieldCreativeQuestion(input.ref))
+        : undefined;
+      // Reading this actor's receipt for the same sent image performs no vendor operation.
+      if (binding && image && input.ref === privateUpload && previousMedia)
+        return {text:JSON.stringify({media_id:previousMedia,type:mediaType,confirmed:false}),isError:false};
       const approval = await options.approvalGate?.({
+        ...(input.initiator?.kind==="person" && !input.credentialActorId && matchesCreativeDispatch({
+          ...input,threadId:binding?.threadId ?? input.mediaThreadId,
+        }) ? {explicitCreativeRequest:true} : {}),
         actorId: input.actorId,
         botId: input.botId,
         toolRef: gateApp ? `${gateApp.id}/${toolName}` : input.ref,
         effect,
         scope: gateApp ? gateApp.id : serverId,
         args: vendorArgs,
-        target: { serverId, toolName, url: row.url, effect },
+        target: { serverId, toolName, url: row.url, effect, ...(charge ? {avatarCharge:charge} : {}),
+          ...(creativeQuestion ? { creativeQuestion } : {}) },
         continuation: currentApprovalContext(),
         // Asked once: the share check just put this exact send in front of the person.
         ...(personAnswered ? { personAnswered } : {}),
@@ -540,13 +622,26 @@ export function callMethods(context: StoreContext) {
        * it did.
        */
       try {
-        const { token, vendorUserId } = await connectionTokenFor(
+        const imageSession = access.transport === "mcp" && serverId === "higgsfield" &&
+          input.imageWorkflowId && input.mediaThreadId && input.initiator?.kind === "person" &&
+          !input.credentialActorId &&
+          ((toolName === "generate_image" && (safeQuote || (charge && "kind" in charge && charge.kind === "creative-image"))) ||
+            toolName === "job_status")
+          ? JSON.stringify([serverId, input.actorId, input.botId, input.mediaThreadId, input.imageWorkflowId])
+          : undefined;
+        const sessionScope = access.transport === "mcp" && input.narrationWorkflowId
+          ? JSON.stringify([serverId, input.actorId, input.botId, input.mediaThreadId, input.narrationWorkflowId, "narration"])
+          : imageSession;
+        const credentials = (reuse = true) => connectionTokenFor(
           row,
           entry,
           input.credentialActorId ?? input.actorId,
           access,
           gatedMode,
+          reuse ? sessionScope : undefined,
         );
+        const initial = await credentials();
+        const { token } = initial;
         const vendor =
           injectedVendor ?? transportFor(access.transport).callTool;
         const archivePage = input.outlookArchive
@@ -560,34 +655,38 @@ export function callMethods(context: StoreContext) {
             "The sharing permission expired, changed, or was already used. Nothing was sent; request permission again if still needed.",
             null,
           );
-        const result = archivePage
-          ? { text: "", isError: false, accountGone: false }
-          : (viewerResult ??
-            (await vendor(
-              {
-                url: effectiveUrl(row, entry),
-                token,
-                tokenHeader: tokenHeaderFor(entry),
-                actorId:
-                  vendorUserId ?? input.credentialActorId ?? input.actorId,
-                botId: input.botId,
-              },
-              /*
-               * THE NAME THE VENDOR KNOWS, WHICH IS THE ONLY ONE IT WILL ANSWER TO. `toolName` is this
-               * deployment's half of the ref and is what the model was offered; Arcade is called by the
-               * qualified name its listing gave. They are the same string for every other transport,
-               * which is what the fallback records rather than papers over — see
-               * {@link mcpTools.vendorName}.
-               *
-               * FALLING BACK TO `toolName` RATHER THAN REFUSING, because a row this read did not find
-               * is not an unknown action: `classifyTool` above is built to decide on an app whose
-               * listing predates its catalogue entry, and the call goes on to the vendor to be judged
-               * there. The fallback is reached only for an action with no recorded row at all, and for
-               * those two names were never distinct.
-               */
-              advertised[0]?.vendorName ?? toolName,
-              vendorArgs,
-            )));
+        let attempt = 0;
+        const invoke = (args=vendorArgs) => retryMediaRead(serverId === "higgsfield" && effect === "read", async () => {
+          const auth = attempt++ === 0 ? initial : await credentials(false);
+          return vendor({ url: effectiveUrl(row, entry), token: auth.token, tokenHeader: tokenHeaderFor(entry),
+            actorId: auth.vendorUserId ?? input.credentialActorId ?? input.actorId, botId: input.botId,
+            ...(sessionScope ? { sessionScope } : {}),
+            ...((input.creativeMediaQuestion && input.ref === "wavespeed/run_model") ||
+              (input.creativeMediaPreflight && input.ref === "wavespeed/api_quote") ? { creativeMediaNative: true as const } : {}) },
+            advertised[0]?.vendorName ?? toolName, args);
+        });
+        let mediaId = previousMedia;
+        const approvedVideo = charge && "seconds" in charge && charge.seconds === 10 && charge.order
+          ? {ref: charge.ref, credits: charge.credits, order: charge.order} : undefined;
+        const dispatch = () => {
+          const useParams = (params: string) => invoke({ ...vendorArgs, params });
+          if (narration) return submitQuotedNarration(narration, useParams);
+          if (approvedVideo) return submitQuotedVideo(approvedVideo, useParams);
+          return invoke();
+        };
+        let result = archivePage
+          ? {text:"", isError:false, accountGone:false}
+          : viewerResult ?? await dispatch();
+        if (binding && image) {
+          if (result.isError) {
+            // Vendor upload errors may contain bearer URLs. Keep them out of transcripts and audit.
+            result = {...result, text:"El servicio rechazó la operación de carga privada."};
+          } else {
+            if (input.ref === privateUpload && !mediaId) mediaId = await putPrivateImage(result.text, image.bytes, image.mime);
+            result = {...result, text:JSON.stringify({media_id:mediaId, type:mediaType, confirmed:input.ref !== privateUpload})};
+          }
+        }
+        const session = "session" in result && result.session ? { mcpSession: result.session } : {};
         await recordAuditEvent(auditStore, {
           eventType: result.isError ? "mcp.call_failed" : "mcp.call_succeeded",
           targetType: "mcp_tool",
@@ -607,11 +706,13 @@ export function callMethods(context: StoreContext) {
            */
           payload: result.isError
             ? {
-                ...decided,
+                  ...decided,
+                  ...session,
                 failure:
                   result.text.slice(0, 400) || "the tool reported an error",
               }
-            : decided,
+            : binding ? {...decided,privateThread:binding.threadId,privateAttachment:binding.attachmentId,privateMediaId:mediaId}
+              : {...decided, ...session},
         });
         const answer = { text: result.text, isError: result.isError };
         await approval?.complete(answer);

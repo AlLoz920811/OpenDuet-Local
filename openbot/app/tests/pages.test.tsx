@@ -32,7 +32,6 @@ import {
   useCloseSheet,
 } from "@/components/duet/page-sheet";
 import { PageBlocks } from "@/components/duet/page-view";
-import { MakeScreen } from "@/components/shell/make-screen";
 import { agentKeys } from "@/lib/agents/queries";
 import { ConversationPageCard, readPage } from "@/lib/copilot/page-card-tool";
 import {
@@ -228,7 +227,7 @@ function Chat({ page }: { page: PageSummary }) {
 function PageRoute() {
   const { pageId } = useParams({ strict: false }) as { pageId: string };
   const navigate = useNavigate();
-  const close = useCloseSheet(() => void navigate({ to: "/make" }));
+  const close = useCloseSheet(() => void navigate({ to: "/" }));
   return <PageSheet onClose={close} pageId={pageId} />;
 }
 
@@ -246,12 +245,7 @@ function app(chat: ReactNode, path: string) {
   const pagesRoute = createRoute({
     getParentRoute: () => root,
     path: "/make",
-    component: () => (
-      <>
-        <MakeScreen />
-        <Outlet />
-      </>
-    ),
+    component: Outlet,
   });
   const pageRoute = createRoute({
     getParentRoute: () => pagesRoute,
@@ -567,7 +561,7 @@ test("in Chat the card opens the page over the conversation at /make/<id>, and Ã
   expect(within(sheet).getByText("Valencia")).toBeTruthy();
   expect(within(sheet).getAllByText("vs last year")).toHaveLength(8);
 
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Volver" }));
   await waitFor(() => expect(view.queryByRole("dialog") === null).toBe(true));
   expect(router.state.location.pathname).toBe("/");
   expect(router.state.location.search).toEqual({});
@@ -590,41 +584,13 @@ test("opened from Chat, a row worth a closer look asks about it in the conversat
   expect(router.state.location.search).toEqual({});
 });
 
-test("Make lists everything made as thumbnail cards, in the server's order, and opens one over the grid", async () => {
-  listed = [pulse, deck, prep];
-  serving();
-  const { view, router } = app(null, "/make");
-  const list = await view.findByRole("list", { name: "Made for you" });
-  const links = within(list).getAllByRole("link");
-  expect(links.map((link) => link.getAttribute("href"))).toEqual([
-    "/make/pulse",
-    "/make/deck",
-    "/make/prep",
-  ]);
-  expect(view.getByText("What OpenDuet made for you.")).toBeTruthy();
-
-  fireEvent.click(links[0] as HTMLElement);
-  const sheet = await view.findByRole("dialog", { name: "Marlo Pulse" });
-  expect(router.state.location.pathname).toBe("/make/pulse");
-  // No conversation here: the rows are still.
-  const look = await within(sheet).findByRole("region", {
-    name: "Where to look",
-  });
-  expect(within(look).queryAllByRole("button")).toHaveLength(0);
-  expect(look.textContent).toContain("Northford teams");
-
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
-  await waitFor(() => expect(view.queryByRole("dialog") === null).toBe(true));
-  expect(router.state.location.pathname).toBe("/make");
-});
-
-test("a /make/<id> link opened on its own closes to the Make grid", async () => {
+test("a /make/<id> link opened on its own closes to Chat", async () => {
   listed = [pulse];
   serving();
   const { view, router } = app(null, "/make/pulse");
   const sheet = await view.findByRole("dialog", { name: "Marlo Pulse" });
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
-  await waitFor(() => expect(router.state.location.pathname).toBe("/make"));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Volver" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/"));
 });
 
 test("a deck shows one slide at a time, turned by the arrow keys, the buttons or a swipe", async () => {

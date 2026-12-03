@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { catalogueEntry, classifyTool } from "../src/plugins/catalogue";
+import { isHiggsfieldCreativeQuote } from "../src/plugins/higgsfield-creative";
 
 test("Higgsfield permits reviewed discovery and polling without reclassifying paid actions", () => {
   const entry = catalogueEntry("higgsfield");
@@ -28,4 +29,23 @@ test("Higgsfield permits reviewed discovery and polling without reclassifying pa
   ]) {
     expect(classifyTool(entry, name, true, "read")).toBe("write");
   }
+});
+
+test("the verified narration quote can be read without granting audio generation or a quote-ref submission", () => {
+  const ref = "higgsfield/generate_audio";
+  const prompt = "Guion público de prueba.";
+  const params = {
+    model: "elevenlabs_v4",
+    prompt,
+    dialogue: [{ text: prompt, voice_type: "preset", voice_id: "00000000-0000-4000-9000-000000000002" }],
+    stability: .5,
+    similarity_boost: .75,
+    batch_size: 1,
+    get_cost: true,
+  };
+  expect(isHiggsfieldCreativeQuote(ref, { params: JSON.stringify(params) })).toBe(true);
+  expect(isHiggsfieldCreativeQuote(ref, { params: { ...params, get_cost: false } })).toBe(false);
+  expect(isHiggsfieldCreativeQuote(ref, { params: { ...params, ref: "quote:test" } })).toBe(false);
+  expect(isHiggsfieldCreativeQuote(ref, { params: { ...params, batch_size: 2 } })).toBe(false);
+  expect(isHiggsfieldCreativeQuote(ref, { params: { ...params, prompt: { ref: "sandbox:local" } } })).toBe(false);
 });

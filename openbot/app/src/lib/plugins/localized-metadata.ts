@@ -149,7 +149,7 @@ const connectors: Record<string, Copy> = {
     originalTitle: "Gmail and Google Calendar",
     originalSummary: "Mail and calendar of whoever is asking.",
     title: "Gmail y Google Calendar",
-    summary: "Correo y calendario de la persona que realiza la consulta.",
+    summary: "Correo, calendario y reuniones de Google Meet de la persona que realiza la consulta.",
   },
   notion: {
     originalTitle: "Notion",
@@ -214,6 +214,8 @@ export function localizedConnector<
 
 /** Human-facing explanations; tool ids, schemas and model instructions stay canonical. */
 const toolDescriptions: Record<string, string> = {
+  "google-workspace/calendar_create_meet_event":
+    "Programa una reunión personal de Google Meet en tu calendario principal y devuelve el enlace cuando Google lo confirma. Requiere aprobación.",
   "google-workspace/calendar_list_events":
     "Consulta los eventos de tu calendario principal entre dos fechas. Por defecto muestra los de hoy, en la zona horaria del calendario.",
   "google-workspace/gmail_read_message":

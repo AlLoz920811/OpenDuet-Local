@@ -47,3 +47,35 @@ test("a command exported to the collector is scrubbed of the secrets in it", asy
   expect(wire).toContain("[REDACTED]");
   expect(wire).not.toContain(secret);
 });
+
+test("Datadog can receive OTLP HTTP protobuf with an intake header", async () => {
+  const received: { type: string | null; header: string | null; body: string }[] = [];
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      received.push({
+        type: request.headers.get("content-type"),
+        header: request.headers.get("dd-api-key"),
+        body: new TextDecoder().decode(await request.arrayBuffer()),
+      });
+      return new Response(new Uint8Array(), { headers: { "content-type": "application/x-protobuf" } });
+    },
+  });
+  try {
+    const exporter = createOtelEventExporter({
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `http://127.0.0.1:${collector.port}/v1/logs`,
+      OTEL_EXPORTER_OTLP_LOGS_HEADERS: "dd-api-key=sample-test-key",
+      OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/protobuf",
+    });
+    exporter?.emit({
+      eventType: "chat_job.completed", targetType: "chat_job", initiatorKind: "system", payload: {},
+    });
+    await exporter?.shutdown();
+  } finally {
+    collector.stop(true);
+  }
+  expect(received).toHaveLength(1);
+  expect(received[0]).toMatchObject({ type: "application/x-protobuf", header: "sample-test-key" });
+  expect(received[0]?.body).toContain("chat_job.completed");
+});

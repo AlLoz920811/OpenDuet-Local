@@ -139,21 +139,8 @@ export function blocksOf(page: PageRecord): PageBlock[] {
 }
 
 export const pageKeys = {
-  all: ["openduet-pages"] as const,
-  list: ["openduet-pages", "list"] as const,
   detail: (id: string) => ["openduet-pages", "detail", id] as const,
 };
-
-export const pageListQueryOptions = () =>
-  queryOptions({
-    queryKey: pageKeys.list,
-    queryFn: async (): Promise<PageSummary[]> =>
-      z.array(pageSummarySchema).parse(
-        await client<unknown[]>("/api/openduet/pages", "pages", {
-          fallback: "No se pudo cargar tus páginas.",
-        }),
-      ),
-  });
 
 export const pageQueryOptions = (id: string) =>
   queryOptions({

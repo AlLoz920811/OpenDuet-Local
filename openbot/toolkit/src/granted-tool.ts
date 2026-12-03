@@ -6,7 +6,7 @@ export type GrantedTool = {
   name: string;
   description: string;
   parameters: z.ZodType;
-  execute: (args: unknown) => Promise<string>;
+  execute: (args: unknown, execution?: { toolCallId?: string }) => Promise<string>;
   initiator?: AuditInitiator;
   /**
    * `<serverId>/<toolName>`, carried alongside the name the model is offered.

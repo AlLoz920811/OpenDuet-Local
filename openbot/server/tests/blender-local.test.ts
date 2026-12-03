@@ -3,6 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BLENDER_TOOLS,
   type BlenderConfig,
   blenderSchemas,
   createBlenderAdapter,
@@ -25,11 +26,29 @@ const minimal = {
   camera: { location: [5, -7, 4], target: [0, 0, 0] },
 };
 
+test("camera vectors and material colors expose one item schema with a fixed length", () => {
+  const tool = BLENDER_TOOLS.find((entry) => entry.name === "create_scene")!;
+  expect(tool.inputSchema).toMatchObject({
+    properties: {
+      camera: { properties: { location: {
+        type: "array", minItems: 3, maxItems: 3, items: { type: "number" },
+      } } },
+      objects: { items: { properties: { color: {
+        type: "array", minItems: 4, maxItems: 4, items: { type: "number" },
+      } } } },
+    },
+  });
+  expect(blenderSchemas.create_scene.safeParse({
+    ...minimal, camera: { ...minimal.camera, location: [1, 2] },
+  }).success).toBe(false);
+});
+
 test("Blender write tools remain approval-gated and arbitrary Python is not offered", () => {
   const entry = catalogueEntry("blender-local");
   expect(entry).toBeDefined();
   expect(classifyTool(entry, "create_scene", true)).toBe("write");
   expect(classifyTool(entry, "render_preview", true)).toBe("write");
+  expect(classifyTool(entry, "render_animation", true)).toBe("write");
   expect(classifyTool(entry, "inspect_scene", true)).toBe("read");
   expect(
     blenderSchemas.create_scene.safeParse({ ...minimal, code: "import os" })

@@ -1,16 +1,10 @@
-import { createFileRoute, Outlet } from "@tanstack/react-router";
-import { MakeScreen } from "@/components/shell/make-screen";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
-/** Make: everything the Bot made for the person, newest first, and the + that asks for more. */
+/** The former gallery now opens Chat. Saved page links still use its child route. */
 export const Route = createFileRoute("/_authed/_app/make")({
-  component: MakeRoute,
+  beforeLoad: ({ location }) => {
+    if (location.pathname.replace(/\/+$/, "") === "/make") {
+      throw redirect({ to: "/", replace: true });
+    }
+  },
 });
-
-function MakeRoute() {
-  return (
-    <>
-      <MakeScreen />
-      <Outlet />
-    </>
-  );
-}

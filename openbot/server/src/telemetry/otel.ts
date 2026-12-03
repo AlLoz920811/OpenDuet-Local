@@ -8,7 +8,7 @@
  *
  * Configured with the standard OpenTelemetry environment variables, read by the SDK itself:
  * `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`
- * (for a collector's API key), `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`. Nothing set means
+ * (for a collector's API key), `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` and `OTEL_SERVICE_NAME`. Nothing set means
  * nothing is exported and nothing is loaded. `OPENBOT_OTEL_EXPORT=off` turns it off with an endpoint
  * still configured.
  *
@@ -21,6 +21,7 @@
  */
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
+import { OTLPLogExporter as ProtobufLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import {
   BatchLogRecordProcessor,
@@ -70,7 +71,7 @@ export function surfaceOf(eventType: string): string {
 
 function severityOf(eventType: string): SeverityNumber {
   if (
-    /(refused|rejected|failed|stalled|revoked|deprovisioned|break_glass)/.test(
+    /(refused|rejected|failed|stalled|exhausted|revoked|deprovisioned|break_glass)/.test(
       eventType,
     )
   ) {
@@ -151,7 +152,10 @@ export function createOtelEventExporter(
   const url =
     logsEndpoint ||
     `${(env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "").trim().replace(/\/$/, "")}/v1/logs`;
-  const exporter = new OTLPLogExporter({
+  const protocol = env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL?.trim() ||
+    env.OTEL_EXPORTER_OTLP_PROTOCOL?.trim();
+  const LogExporter = protocol === "http/protobuf" ? ProtobufLogExporter : OTLPLogExporter;
+  const exporter = new LogExporter({
     url,
     headers: parseHeaders(
       env.OTEL_EXPORTER_OTLP_LOGS_HEADERS ?? env.OTEL_EXPORTER_OTLP_HEADERS,

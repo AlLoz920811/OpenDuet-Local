@@ -883,16 +883,25 @@ export function auditRoutineStore<T extends RoutineLike>(
  * deployment's configured model, so that model is known; a remote Bot chooses its own and is
  * checked only by what it streams. Fails closed when the controls cannot be read.
  */
+export function configuredModelAllowed(model: string): boolean {
+  if (!installed) return true;
+  const settings = installed.snapshot()?.settings;
+  return !!settings && (!settings.modelAllowlist?.enabled || settings.modelAllowlist.models.includes(model));
+}
+
 export async function headlessTurnRefusal(input: {
   ownerUserId: string;
   agentId: string;
   model?: string;
+  /** The caller checks the actual provider before each model attempt. */
+  checkModel?: boolean;
 }): Promise<string | null> {
   const controls = installed;
   if (!controls) return null;
   try {
     if (!(await controls.capabilityFor(input.ownerUserId, "useBots")))
       return capabilityRefusal("useBots");
+    if (input.checkModel === false) return null;
     const allowlist = controls.snapshot()?.settings.modelAllowlist;
     if (!allowlist?.enabled) return null;
     let model = input.model;

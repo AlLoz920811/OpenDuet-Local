@@ -1,9 +1,11 @@
 import { MAX_IMAGE_BYTES } from "@openbot/shared/attachments";
-import { createMultiAgentRoutes } from "./openduet/multiagent/routes";
+import { createMultiAgentRoutes, type DirectMediaReceipt } from "./openduet/multiagent/routes";
 import type { MultiAgentRuntime } from "./openduet/multiagent/runtime";
+import {chatJobRoutes, type ChatJobs} from "./openduet/chat-jobs";
 import { createModelUsageRoutes, createUsageReader } from "./openduet/model-usage";
 import type { Hono as HonoApp, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
+import { serveBlenderExport, serveBlenderPreview } from "./plugins/blender-jobs";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
 import { enterpriseControls } from "./admin/controls";
@@ -56,6 +58,7 @@ import type { ChannelEventHub } from "./channels/events";
 import { createGroupRoutes, type GroupConversations } from "./channels/group";
 import { type ChannelStore, createChannelRoutes } from "./channels/routes";
 import type { ThreadIdentity } from "./channels/thread-identity";
+import { threadTurnTimes } from "./channels/turn-times";
 import { createThreadRoutes } from "./channels/thread-routes";
 import {
   createDirectBotChat,
@@ -91,6 +94,7 @@ import { createDictationRoutes } from "./dictation/routes";
 import type { HostAccessBroker } from "./host-access/broker";
 import { createHostAccessRoutes } from "./host-access/routes";
 import { identityRoutes } from "./identity/routes";
+import type { GithubRepositories } from "./identity/github-repositories";
 import type { IdentityStore } from "./identity/store";
 import { createIntelligenceClient } from "./intelligence-client";
 import {
@@ -460,17 +464,18 @@ export function createApp(
     /** Pause, reset, Activity and attention for a person's own Bots. See agents/lifecycle.ts. */
     lifecycle?: BotLifecycleServices;
     /**
-     * What OpenDuet made for the person, and the tasks it is working on: the Pages tab and the viewer,
-     * and Chat's task cards, the task page and Tasks. See openduet/pages.ts and openduet/task-store.ts.
+     * Saved page links and OpenDuet task views. See openduet/pages.ts and openduet/task-store.ts.
      * And the setup checklist onboarding ends on, read from this server's own configuration and
      * state. See openduet/setup.ts. Absent, the checklist route is not mounted.
      */
     openduet?: {
       multiagent?: MultiAgentRuntime;
+      directMediaReceipt?: DirectMediaReceipt;
       pages: PageStore;
       setup?: SetupSources;
       tasks?: TaskStore;
       intake?: TaskIntake;
+      chatJobs?: ChatJobs;
       /** A task's report, read from its conversation. See openduet/task-report.ts. */
       report?: TaskReportReader;
       /** The drawer's channels. See openduet/channels.ts. */
@@ -487,6 +492,7 @@ export function createApp(
   identity?: IdentityStore,
   /** The GitHub sign-in callback, built by the caller; mounted behind requireUser ahead of /api/identity. */
   identityGithubCallback?: Hono<{ Variables: AppVariables }>,
+  githubRepositories?: GithubRepositories,
 ) {
   const app = new Hono<{ Variables: AppVariables }>();
   /*
@@ -677,6 +683,12 @@ export function createApp(
   // Enterprise controls: capability switches and the model allowlist in front of the routes they
   // govern, the admin screen's API, and the SCIM verbs the GET/POST auth handler above does not take.
   app.use("/api/*", createEnterpriseGate(requireUser));
+  app.get("/api/blender/exports/:scene/:job", requireUser, c =>
+    serveBlenderExport(c.var.actor.id, c.req.param("scene"), c.req.param("job"), false, null));
+  app.get("/api/blender/exports/:scene/:job/video.mp4", requireUser, c =>
+    serveBlenderExport(c.var.actor.id, c.req.param("scene"), c.req.param("job"), true, c.req.header("Range") ?? null));
+  app.get("/api/blender/previews/:scene/:file", requireUser, c =>
+    serveBlenderPreview(c.var.actor.id,c.req.param("scene"),c.req.param("file")));
   app.route("/api/admin/enterprise", createEnterpriseAdminRoutes(requireUser));
   app.on(["PUT", "PATCH", "DELETE"], "/api/auth/scim/*", (context) =>
     auth
@@ -791,6 +803,7 @@ export function createApp(
   app.route(
     "/api/identity",
     identityRoutes(requireUser, identity, auditStore, {
+      githubRepositories,
       slackLinking: Boolean(
         coworker?.delivery?.webhooks.slack &&
           coworker.delivery.webhooks.identity,
@@ -1442,7 +1455,7 @@ export function createApp(
         computerPolicy,
         requireUser,
         // Not `canUseBot`: a Team Bot's teammates use the Bot, not its owner's signed-in computer.
-        agentProfileStore ? computerAccessCheck(agentProfileStore) : canUseBot,
+        agentProfileStore ? computerAccessCheck(agentProfileStore, !config.singleUser) : config.singleUser ? canUseBot : async () => false,
         pageFrames,
         auditReader,
       ),
@@ -1558,7 +1571,14 @@ export function createApp(
   if (coworker?.openduet?.multiagent) {
     app.route(
       "/api/multi-agent",
-      createMultiAgentRoutes(coworker.openduet.multiagent, requireUser),
+      createMultiAgentRoutes(coworker.openduet.multiagent, requireUser, pluginStore ? {
+        direct: coworker.openduet.directMediaReceipt,
+        status: async (actorId,botId,id) => {
+          const r = await pluginStore.callTool({actorId,botId,ref:"higgsfield/jobs_wait",args:{jobs:[{index:0,job_id:id}],timeout_seconds:15}});
+          if (r.isError) throw new Error("Estado no disponible");
+          return r.text;
+        },
+      } : undefined, pluginStore ? (actorId, botId) => pluginStore.googleRouteMapKey(actorId, botId) : undefined),
     );
   }
   if (channelStore) {
@@ -1571,6 +1591,7 @@ export function createApp(
         auditStore,
         coworker?.proactive?.engine.startFirstDay,
         coworker?.proactive?.engine.startMorningBrief,
+        async (threadId) => threadTurnTimes((await createIntelligenceClient(config.runtime.intelligence).getThreadEvents({ threadId })).events),
       ),
     );
   }
@@ -1718,7 +1739,7 @@ export function createApp(
         coworker.passwords,
         requireUser,
         // A sign-in is typed into the Bot's computer, so it answers to the same rule.
-        agentProfileStore ? computerAccessCheck(agentProfileStore) : canUseBot,
+        agentProfileStore ? computerAccessCheck(agentProfileStore, !config.singleUser) : config.singleUser ? canUseBot : async () => false,
       ),
     );
     app.route(
@@ -1750,6 +1771,8 @@ export function createApp(
       "/api/openduet/setup",
       createSetupRoutes(coworker.openduet.setup, requireUser),
     );
+  if (coworker?.openduet?.chatJobs)
+    app.route("/api/openduet/chat-jobs", chatJobRoutes(coworker.openduet.chatJobs, requireUser));
   if (coworker?.openduet?.tasks)
     app.route(
       "/api/openduet/tasks",

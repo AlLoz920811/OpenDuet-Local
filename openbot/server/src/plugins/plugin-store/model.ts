@@ -1275,6 +1275,7 @@ export type PluginStoreOptions = {
       token?: string;
       actorId?: string;
       botId?: string;
+      creativeMediaNative?: true;
     },
     toolName: string,
     args: Record<string, unknown>,

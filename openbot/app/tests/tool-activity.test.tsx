@@ -2,14 +2,13 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { CopilotKitContext } from "@copilotkit/react-core/v2/context";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, renderHook } from "@testing-library/react";
+import { cleanup, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { VisibleChatItem } from "../src/components/channels/chat-messages";
 import { EARTH_AREA_CALL } from "@openbot/shared/earth-change-map";
 import {
   groupToolSteps,
   stepDetails,
-  summarise,
   ToolActivity,
   type ToolGroup,
   useDrawnTool,
@@ -122,89 +121,6 @@ test("a tool the app draws ends a run, whatever it is called", () => {
   expect(grouped.map((item) => item.id)).toEqual(["a", "chart", "c"]);
 });
 
-test("a tool step is named in words and counted as tools", () => {
-  const steps = ["1", "2", "3", "4", "5"]
-    .map((n) => call(n, "run_command", { command: "echo 5" }, '"5"'))
-    .map(stepDetails);
-  expect(steps[0]).toMatchObject({ kind: "tool", label: "Run command" });
-  expect(summarise(steps)).toBe("Usó 5 herramientas");
-  expect(
-    summarise(
-      [
-        search(),
-        call("t", "runCommand", {}, '"x"'),
-        call("u", "read_file", {}, '"x"'),
-      ].map(stepDetails),
-    ),
-  ).toBe("Buscó en la web y usó 2 herramientas");
-});
-
-test("a summary names what happened to the person's own things, not the connector", () => {
-  const gw = (id: string, tool: string) =>
-    call(id, `mcp__google-workspace__${tool}`, {}, '"{}"');
-  expect(
-    summarise(
-      [gw("a", "gmail_search_messages"), gw("b", "calendar_list_events")].map(
-        stepDetails,
-      ),
-    ),
-  ).toBe("Busqué en tu correo y revisé tu calendario");
-  expect(
-    summarise(
-      [gw("a", "gmail_search_messages"), gw("c", "gmail_search_messages")].map(
-        stepDetails,
-      ),
-    ),
-  ).toBe("Busqué en tu correo");
-  // A connector with no words of its own is still named by the app it reached.
-  expect(
-    summarise(
-      [call("d", "mcp__google-drive__search_files", {}, '"x"')].map(
-        stepDetails,
-      ),
-    ),
-  ).toBe("Usó Google Drive");
-});
-
-test("a summary never says a send happened before it did, or after it was refused", () => {
-  const read = call(
-    "r",
-    "mcp__google-workspace__gmail_read_message",
-    {},
-    '"{}"',
-  );
-  const send = (result?: string) =>
-    call("s", "mcp__google-workspace__gmail_send_reply", {}, result);
-  // Waiting on its card: no result yet.
-  expect(summarise([read, send()].map(stepDetails))).toBe(
-    "Leí tu correo y esperando tu aprobación para enviar el correo",
-  );
-  // Refused.
-  const refused = [read, send("Refused. The person said no.")].map(stepDetails);
-  expect(summarise(refused)).toBe("Leí tu correo");
-  expect(refused[1]?.label).toBe("Enviar tu correo");
-  // Declined on its card by the person: not sent, and not named as sent.
-  const declined = [
-    read,
-    send(
-      "The person declined this action when you asked for their approval, so it was not done.",
-    ),
-  ].map(stepDetails);
-  expect(declined[1]?.refused).toBe(true);
-  expect(summarise(declined)).toBe("Leí tu correo");
-  // A search that failed is not "searched".
-  const failed = [
-    call(
-      "f",
-      "mcp__google-workspace__gmail_search_messages",
-      {},
-      "Model tried to call unavailable tool 'mcp__google-workspace__gmail_search_messages'.",
-    ),
-  ].map(stepDetails);
-  expect(failed[0]?.failed).toBe(true);
-  expect(summarise(failed)).toBe("Buscar en tu correo");
-});
-
 test("the tools CopilotKit has a renderer for are the ones the app draws", () => {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <CopilotKitContext.Provider
@@ -303,34 +219,7 @@ test("show_app_access is named in words in a step's details too, and keeps its w
   expect(done.output).toBeUndefined();
 });
 
-test("the summary says what was done, never which provider searched", () => {
-  const steps = [
-    search(),
-    fetch(["https://imf.org/a", "https://worldbank.org/b"]),
-  ].map(stepDetails);
-  expect(summarise(steps)).toBe("Buscó en la web y leyó 2 páginas");
-  expect(JSON.stringify(steps.map((step) => step.label))).not.toContain("exa");
-  expect(steps[0]?.detail).toBe("top 5 GDP 2025");
-  expect(steps[1]?.detail).toBe("imf.org y 1 más");
-  expect(
-    summarise(
-      [
-        call("d1", "mcp__google-drive__search_files", {}, '"x"'),
-        call("d2", "mcp__google-drive__read_file", {}, '"x"'),
-        call("n", "mcp__notion__search", {}, '"x"'),
-      ].map(stepDetails),
-    ),
-  ).toBe("Usó 2 conectores");
-  expect(
-    summarise(
-      [call("d", "mcp__google-drive__search_files", {}, '"x"')].map(
-        stepDetails,
-      ),
-    ),
-  ).toBe("Usó Google Drive");
-});
-
-test("a refusal and a failure each count as an issue on the folded line", () => {
+test("grouped failures appear on the tool lines without a separate widget", () => {
   const group: ToolGroup = {
     kind: "tools",
     id: "a",
@@ -344,27 +233,40 @@ test("a refusal and a failure each count as an issue on the folded line", () => 
       <ToolActivity group={group} active={false} />
     </QueryClientProvider>,
   );
-  expect(view.getByText("2 problemas")).toBeDefined();
-  expect(view.getByText("Bloqueado")).toBeDefined();
-  expect(view.getByText("No funcionó.")).toBeDefined();
+  expect(view.getAllByText(/Tuve un problema al usar/)).toHaveLength(2);
+  expect(view.container.querySelector(".tool-line")).toBeNull();
+  expect(view.queryByText(/2 problemas|Not allowed here|timeout/)).toBeNull();
 });
 
-test("while running, the line names the step in progress; opened, a step shows its inputs", () => {
-  const group: ToolGroup = {
-    kind: "tools",
-    id: "a",
-    steps: [
-      search(),
-      call("f", "mcp__exa__web_fetch_exa", { urls: ["https://imf.org"] }),
-    ],
-  };
-  const view = render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ToolActivity group={group} active />
-    </QueryClientProvider>,
+test("each tool keeps the same row and wrench when it completes or fails", () => {
+  const searchCall = call("s", "mcp__exa__web_search_exa");
+  const fetchCall = call("f", "mcp__exa__web_fetch_exa");
+  const client = new QueryClient();
+  const group: ToolGroup = { kind: "tools", id: "s", steps: [searchCall, fetchCall] };
+  const draw = (steps: ToolGroup["steps"]) => (
+    <QueryClientProvider client={client}>
+      <ToolActivity group={{ ...group, steps }} active />
+    </QueryClientProvider>
   );
-  expect(view.getByText("Leyendo una página web…")).toBeDefined();
-  fireEvent.click(view.getAllByText("Buscar en la web")[0] as HTMLElement);
-  expect(view.getByText("query")).toBeDefined();
-  expect(view.getAllByText("top 5 GDP 2025").length).toBeGreaterThan(0);
+  const view = render(draw(group.steps));
+  const rows = [...view.container.querySelectorAll("[data-tool-state]")];
+  const icons = rows.map((row) => row.querySelector("svg"));
+  expect(rows).toHaveLength(2);
+  expect(icons.every(Boolean)).toBe(true);
+  expect(view.getAllByText(/voy a usar la herramienta/)).toHaveLength(2);
+
+  view.rerender(draw([
+    { ...searchCall, result: '"Results"' },
+    { ...fetchCall, result: '"That tool could not be called: timeout"' },
+  ]));
+
+  const updated = [...view.container.querySelectorAll("[data-tool-state]")];
+  expect(updated).toHaveLength(2);
+  expect(updated[0]).toBe(rows[0]);
+  expect(updated[1]).toBe(rows[1]);
+  expect(updated[0]?.querySelector("svg")).toBe(icons[0]);
+  expect(updated[1]?.querySelector("svg")).toBe(icons[1]);
+  expect(updated[0]?.textContent).toMatch(/Terminé de usar la herramienta/);
+  expect(updated[1]?.textContent).toMatch(/Tuve un problema al usar/);
+  expect(view.queryByText(/voy a usar la herramienta/)).toBeNull();
 });

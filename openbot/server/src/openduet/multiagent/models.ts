@@ -7,19 +7,40 @@ import {
 import { budgetedModelFetch } from "@openbot/shared/model-fetch";
 import { LOAD_TOOLS, requestedTools } from "@openbot/shared/tool-catalog";
 import { createResearcher, SpecialistFailure } from "../specialists";
-import { agentModels, WorkflowWaiting } from "./contracts";
+import { paymentRequired } from "../orchestration-failover";
+import type { OrchestrationRole } from "../orchestration-models";
+import { agentModels, isVertexModel, WorkflowWaiting } from "./contracts";
 
 export type ModelResponse = {
   status?: string;
+  servedModel?: string;
   output?: Record<string, unknown>[];
   usage?: Record<string, unknown>;
   incomplete_details?: { reason?: string };
+};
+export type AgentModelRun = {
+  geospatial?: boolean;
+  providerIndex?: number;
+  servedModel?: string;
+  validate: (response: ModelResponse) => void;
+};
+export type MotionModelTier = 0 | 1 | 2;
+export type MotionModelScope = {
+  current: () => Promise<MotionModelTier>;
+  advance: (tier: MotionModelTier) => Promise<MotionModelTier>;
+};
+export type MotionModelRun = {
+  scope?: MotionModelScope;
+  validate?: (response: ModelResponse) => void;
 };
 export type ModelCall = (
   model: string,
   effort: string,
   body: Record<string, unknown>,
   signal: AbortSignal,
+  role?: OrchestrationRole,
+  agentRun?: AgentModelRun,
+  motionRun?: MotionModelRun,
 ) => Promise<ModelResponse>;
 
 /** The complete request is measured; only loaded schemas may return to the lazy directory. */
@@ -142,6 +163,7 @@ export class ModelRequestError extends Error {
 export function createModelCall(
   key: string,
   request: typeof fetch = fetch,
+  options: { retryIncomplete?: boolean; maxOutputTokens?: number } = {},
 ): ModelCall {
   const base = process.env.OPENAI_BASE_URL?.replace(/\/$/, "");
   if (!base || !key)
@@ -151,21 +173,22 @@ export function createModelCall(
   const forModel = (model: string) => {
     let bound = requests.get(model);
     if (!bound) {
-      bound = budgetedModelFetch("openai", model, endpoint, request);
+      bound = budgetedModelFetch("openai", model, endpoint, request, process.env, undefined, true);
       requests.set(model, bound);
     }
     return bound;
   };
   // Register real, idle counters at startup, before the first specialist call.
   // Reuse the exact same budget for execution; registration sends no requests.
-  for (const [role, config] of Object.entries(agentModels))
-    if (role !== "researcher" && role !== "geospatial") forModel(config.model);
+  for (const config of Object.values(agentModels))
+    if (!isVertexModel(config.model)) forModel(config.model);
   return async (model, effort, body, signal) => {
     // Honor the configured deployment allowance; a hidden 2048-token cap also
     // counted reasoning and could truncate a specialist after its tools succeeded.
     const policy = deploymentBudget("openai", model, endpoint).policy;
-    const maxOutputTokens = policy.outputTokens;
+    const maxOutputTokens = Math.min(policy.outputTokens, options.maxOutputTokens ?? Infinity);
     for (let attempt = 1; ; attempt++) {
+      const inputLimit = Math.min(policy.inputTokens, policy.tokensPerMinute - maxOutputTokens);
       const projection = projectResponseToolSchemas(
         {
           ...body,
@@ -179,7 +202,7 @@ export function createModelCall(
           reasoning: { effort },
           max_output_tokens: maxOutputTokens,
         },
-        policy.inputTokens,
+        inputLimit,
       );
       if (projection.retired.length)
         console.info(
@@ -188,7 +211,7 @@ export function createModelCall(
             model,
             beforeTokens: projection.beforeTokens,
             afterTokens: projection.afterTokens,
-            inputTokenLimit: policy.inputTokens,
+            inputTokenLimit: inputLimit,
             retired: projection.retired,
           }),
         );
@@ -199,7 +222,7 @@ export function createModelCall(
             model,
             estimatedInputTokens:
               estimateTokens(JSON.parse(JSON.stringify(projection.body))) + 128,
-            inputTokenLimit: policy.inputTokens,
+            inputTokenLimit: inputLimit,
             toolCount: Array.isArray(projection.body.tools)
               ? projection.body.tools.length
               : 0,
@@ -229,15 +252,18 @@ export function createModelCall(
           );
         throw error;
       });
-      if ([429, 502, 503, 504].includes(response.status))
-        throw new WorkflowWaiting(
-          `Model provider is temporarily unavailable (${response.status}); resume this workflow after its cooldown.`,
-        );
       if (!response.ok) {
+        const error = await response.json().catch(() => undefined);
         const diagnostic = sanitizedModelError(
-          await response.json().catch(() => undefined),
+          error,
           key,
         );
+        if (paymentRequired({ status: response.status, data: error }))
+          throw new ModelRequestError(402, diagnostic);
+        if ([429, 502, 503, 504].includes(response.status))
+          throw new WorkflowWaiting(
+            `Model provider is temporarily unavailable (${response.status}); resume this workflow after its cooldown.`,
+          );
         console.warn(
           JSON.stringify({
             type: "multiagent-provider-error",
@@ -250,9 +276,12 @@ export function createModelCall(
       }
       const result = (await response.json()) as ModelResponse;
       if (result.status === "completed") return result;
+      if (paymentRequired(result))
+        throw new ModelRequestError(402, sanitizedModelError(result, key));
       if (
         result.status === "incomplete" &&
         result.incomplete_details?.reason === "max_output_tokens" &&
+        options.retryIncomplete !== false &&
         attempt === 1
       ) {
         // Only retry generation. Partial tool calls never leave this adapter, and
@@ -369,6 +398,7 @@ export function createModelReadiness(call: ModelCall, project: string) {
                         output: "READY",
                       },
                     ],
+                    tools: [readinessTool],
                   },
                   agentExecutionSignal(60000),
                 )

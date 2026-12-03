@@ -14,8 +14,6 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { useConversationSend } from "@/components/channels/conversation-send";
-import { NewTaskSheet } from "@/components/shell/new-task-sheet";
-import { agentListQueryOptions } from "@/lib/agents/queries";
 import {
   checkPageMutationOptions,
   deletePageMutationOptions,
@@ -43,8 +41,8 @@ import { type OnListItem, PageBlocks, SlideCard } from "./page-view";
  * scrolls, and a deck shows one 16:9 slide at a time.
  *
  * Two places open it. Chat draws it over the conversation (`PageSheetHost`, below), so a row worth
- * a closer look can be sent as the person's own words. The Make tab draws it over the grid, from
- * the `/make/$pageId` route, where there is no conversation and the rows are still. Either way the
+ * a closer look can be sent as the person's own words. The `/make/$pageId` route opens it directly,
+ * with no conversation behind it. Either way the
  * address bar says `/make/<id>`, so the link works on its own.
  *
  * Opened from a card, the card grows into it and closing shrinks it back (page-morph.tsx). Opened
@@ -89,16 +87,10 @@ export function PageSheet({
   const page = useQuery(pageQueryOptions(pageId));
   const queryClient = useQueryClient();
   const router = useRouter({ warn: false });
-  const agents = useQuery({
-    ...agentListQueryOptions(),
-    enabled: Boolean(page.data?.botId),
-  });
-  const bot = agents.data?.find((bot) => bot.id === page.data?.botId);
   const check = useMutation(checkPageMutationOptions(queryClient, pageId));
   const remove = useMutation(deletePageMutationOptions(queryClient, pageId));
   const start = useMutation(startTaskMutationOptions(queryClient));
   const [actions, setActions] = useState(false);
-  const [revise, setRevise] = useState(false);
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const openTask = (id: string) => {
@@ -150,6 +142,7 @@ export function PageSheet({
                   : "transition-transform duration-[var(--duet-dur-sheet)] motion-safe:group-data-starting-style:translate-y-6",
                 morph.hidden && "opacity-0",
               )}
+              data-dialog-pop
               data-morph-hidden={morph.hidden || undefined}
               ref={morph.sheetRef}
             >
@@ -238,17 +231,6 @@ export function PageSheet({
                         }}
                       >
                         Compartir
-                      </button>
-                      <button
-                        className="min-h-11 rounded-xl px-3 text-left transition-colors hover:bg-duet-tile disabled:opacity-50"
-                        disabled={!bot}
-                        type="button"
-                        onClick={() => {
-                          setRevise(true);
-                          setActions(false);
-                        }}
-                      >
-                        Revisar
                       </button>
                       <button
                         className="min-h-11 rounded-xl px-3 text-left transition-colors hover:bg-duet-tile disabled:opacity-50"
@@ -361,20 +343,6 @@ export function PageSheet({
               </div>
             </div>
           </div>
-          {revise && bot ? (
-            <NewTaskSheet
-              bot={bot}
-              onClose={() => setRevise(false)}
-              onAdded={(where, task) => {
-                setRevise(false);
-                if (where === "active" && task) openTask(task.id);
-                else setNotice("Revisión guardada para arriba siguiente");
-              }}
-              question="What should change?"
-              instructionPrefix={`Read saved page ${pageId} with read_page before revising it. Save changes with make_page using the same page id.`}
-              starter={`Revise “${title}”: …`}
-            />
-          ) : null}
           {morph.ghost}
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>

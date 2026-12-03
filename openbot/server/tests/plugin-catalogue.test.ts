@@ -22,6 +22,32 @@ import { shareTargetOf } from "../src/plugins/share-target";
  * calls a write a read is a governance surface that quietly stops covering the thing it exists for.
  */
 
+describe("Apollo.io", () => {
+  test("uses the official MCP endpoint and per-user OAuth", () => {
+    const entry = catalogueEntry("apollo")!;
+    const url = "https://mcp.apollo.io/mcp";
+    expect(resolveServerUrl("apollo")?.url).toBe(url);
+    expect(serverCredentialKind(entry)).toBeNull();
+    expect(entry.auth).toMatchObject({
+      kind: "user-oauth",
+      resource: url,
+      clientRegistration: "dynamic",
+    });
+  });
+
+  test("keeps chargeable and unknown tools behind the write policy", () => {
+    const entry = catalogueEntry("apollo");
+    expect(classifyTool(entry, "apollo_organizations_lookup", true)).toBe("read");
+    expect(
+      classifyTool(entry, "apollo_mixed_companies_search", true, "read"),
+    ).toBe("write");
+    expect(classifyTool(entry, "apollo_emailer_messages_send_now", true)).toBe(
+      "write",
+    );
+    expect(classifyTool(entry, "future_apollo_tool", true, "read")).toBe("write");
+  });
+});
+
 describe("which servers this deployment will talk to", () => {
   test("a pinned host matches only itself", () => {
     const drive = catalogueEntry("google-drive");
@@ -263,6 +289,7 @@ describe("Gmail and Google Calendar", () => {
       "gmail_send_reply",
       "calendar_create_event",
       "calendar_update_event",
+      "calendar_create_meet_event",
     ]);
   });
 
@@ -347,6 +374,7 @@ describe("pointing Gmail and Calendar at a fake Google", () => {
       "gmail_send_reply",
       "calendar_create_event",
       "calendar_update_event",
+      "calendar_create_meet_event",
     ]);
   });
 

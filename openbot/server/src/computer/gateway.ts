@@ -61,6 +61,7 @@ export {
 } from "./client";
 
 import type { PageFrameStore } from "./page-frames";
+import { commandReceiptScope, type CommandReceiptRefusal, type CommandReceipts } from "./command-receipts";
 import {
   type ActionPolicy,
   evaluateActionPolicy,
@@ -133,6 +134,7 @@ export type ActionActor = {
 
 export type ComputerGatewayOptions = {
   approvalGate?: ApprovalGate;
+  commandReceipts?: CommandReceipts;
   provider: ComputerProvider;
   auditStore: AuditStore;
   /** Absent denies everything. See evaluateActionPolicy. */
@@ -205,12 +207,14 @@ export interface ComputerGateway {
     actor: ActionActor,
     input: ReadFileInput,
   ): Promise<ReadFileResult>;
+  ensureConversationFolder(botId: string, path: string): Promise<{ path: string }>;
   projectInstructions(
     botId: string,
     actor: ActionActor,
     paths: string[],
     signal?: AbortSignal,
     shell?: boolean,
+    directory?: boolean,
   ): Promise<ProjectInstructions>;
   downloadFile(
     botId: string,
@@ -232,7 +236,7 @@ export interface ComputerGateway {
     actor: ActionActor,
     input: RunCommandInput,
     signal?: AbortSignal,
-  ): Promise<RunCommandResult | ProjectInstructionsRequired>;
+  ): Promise<RunCommandResult | ProjectInstructionsRequired | CommandReceiptRefusal>;
   writeFile(
     botId: string,
     actor: ActionActor,
@@ -897,7 +901,19 @@ export function createComputerGateway(
     paths: string[],
     signal?: AbortSignal,
     shell = false,
+    directory = false,
   ): Promise<ProjectInstructions> {
+    if (directory) {
+      if (paths.length !== 1) throw new WorkspaceRequestError("Specify one folder to create.");
+      const path = paths[0]!;
+      await govern("computer_write_file", botId, actor, { filePath: path, signal },
+        (address) => post(botId, "/files/directory", { path }, signal, undefined, address));
+      if (shell) {
+        const guide = path + "/AGENTS.md";
+        await govern("computer_write_file", botId, actor, { filePath: guide, signal },
+          (address) => post(botId, "/files/project-default", { path: guide, explicit: true }, signal, undefined, address));
+      }
+    }
     return (await readProjectInstructions(botId, actor, paths, signal, shell))
       .current;
   }
@@ -1365,6 +1381,7 @@ export function createComputerGateway(
         withUntrustedNotice(result, "workspace file", ["text"]),
       );
     },
+    ensureConversationFolder: (botId, path) => post(botId, "/files/directory", { path }),
     projectInstructions,
 
     /**
@@ -1429,6 +1446,12 @@ export function createComputerGateway(
       input: RunCommandInput,
       caller?: AbortSignal,
     ) {
+      const scope = commandReceiptScope(actor.id, botId, input);
+      const ledger = options.commandReceipts;
+      if (scope && !ledger)
+        throw new ComputerUnavailableError("The durable command receipt store is unavailable.");
+      const recovered = scope && await ledger?.recover(scope);
+      if (recovered && "refused" in recovered) return recovered;
       const review = input.instructionsRevision
         ? shellReviews.get(reviewKey(botId, actor, input.instructionsRevision))
         : undefined;
@@ -1436,7 +1459,7 @@ export function createComputerGateway(
         input.projectPaths ??
         (review && review.expires > Date.now() ? review.paths : undefined);
       let writableDirectories: string[] = [];
-      if (paths?.length) {
+      if (!recovered && paths?.length) {
         const scope = await readProjectInstructions(
           botId,
           actor,
@@ -1458,26 +1481,25 @@ export function createComputerGateway(
         }
         writableDirectories = scope.writableDirectories;
       }
-      const result = await govern(
+      const execute = () => post<RunCommandResult>(
+        botId,
+        "/exec/protected",
+        {
+          command: input.command,
+          ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+          projectWriteDirectories: writableDirectories,
+        },
+        caller,
+        COMMAND_BACKSTOP_MS,
+      );
+      const result = recovered || await govern(
         "computer_run_command",
         botId,
         actor,
         { command: input.command, ...(caller ? { signal: caller } : {}) },
-        () =>
-          post<RunCommandResult>(
-            botId,
-            "/exec/protected",
-            {
-              command: input.command,
-              ...(input.timeoutMs !== undefined
-                ? { timeoutMs: input.timeoutMs }
-                : {}),
-              projectWriteDirectories: writableDirectories,
-            },
-            caller,
-            COMMAND_BACKSTOP_MS,
-          ),
+        () => scope && ledger ? ledger.execute(scope, execute) : execute(),
       );
+      if ("refused" in result) return result;
       const { projectWritePaths, ...output } = result;
       if (projectWritePaths?.length) {
         const detected = [...new Set([...(paths ?? []), ...projectWritePaths])];
@@ -1524,7 +1546,13 @@ export function createComputerGateway(
         botId,
         actor,
         { filePath: input.path },
-        () => post<WriteFileResult>(botId, "/files/write", input),
+        async () => {
+          const written = await post<WriteFileResult>(botId, "/files/write", input);
+          if (!/\.html?$/i.test(written.path)) return written;
+          const bot = encodeURIComponent(botId);
+          const path = encodeURIComponent(written.path);
+          return { ...written, downloadUrl: "/api/computers/" + bot + "/files/download?path=" + path };
+        },
       );
     },
   };

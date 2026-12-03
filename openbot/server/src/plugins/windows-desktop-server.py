@@ -8,6 +8,7 @@ package is modified; official actions and intervention controls stay in charge.
 from __future__ import annotations
 
 import argparse
+from contextvars import ContextVar
 import importlib.util
 from pathlib import Path
 import re
@@ -16,6 +17,12 @@ import site
 APP_EXECUTABLES = frozenset({
     "calculatorapp.exe", "calculator.exe", "calc.exe", "notepad.exe", "mspaint.exe",
 })
+APP_WINDOW_CLASSES = {
+    "winword.exe": "OpusApp",
+    "excel.exe": "XLMAIN",
+    "chrome.exe": "Chrome_WidgetWin_1",
+    "code.exe": "Chrome_WidgetWin_1",
+}
 BLOCKED_TITLE = re.compile(
     r"sign.?in|iniciar sesi[oó]n|password|contrase[nñ]a|guardar como|save as|abrir archivo|open file",
     re.IGNORECASE,
@@ -27,17 +34,44 @@ SERVER_ARGS = ["serve", "--transport", "stdio", "--tools", TOOLS]
 def authorized_inventory(rows):
     """Filter process identity and dialogs before asking any UIA provider."""
     return [row for row in rows if (
-        row["exe"].lower() in APP_EXECUTABLES
+        (row["exe"].lower() in APP_EXECUTABLES
+         or (row["exe"].lower() in APP_WINDOW_CLASSES
+             and APP_WINDOW_CLASSES[row["exe"].lower()] == row.get("className")))
         and row.get("className") != "#32770"
+        and row["title"].strip()
         and not BLOCKED_TITLE.search(row["title"])
     )]
 
 
 def scoped_desktop_class(base, window_type, status_type, box_type, inventory):
     """Dependency injection keeps scope regressions independent of a real desktop."""
+    capture_window = ContextVar("openduet_capture_window", default=None)
+
     class ScopedDesktop(base):
         def _scoped_rows(self):
-            return authorized_inventory(inventory())
+            identity = capture_window.get()
+            return [row for row in authorized_inventory(inventory()) if (
+                identity is None or identity == (row["id"], row["pid"])
+            )]
+
+        def get_state(self, *args, **kwargs):
+            rows = [row for row in self._scoped_rows() if row["foreground"]]
+            if len(rows) != 1:
+                raise ValueError("The foreground Windows application is outside the authorized scope")
+            row = rows[0]
+            token = capture_window.set((row["id"], row["pid"]))
+            try:
+                return super().get_state(*args, **kwargs)
+            finally:
+                capture_window.reset(token)
+
+        def _find_window_by_name(self, name, refresh_state=False):
+            # Switching must find the target in the Win32 inventory even when
+            # the foreground application is outside the accessibility scope.
+            rows = [row for row in self._scoped_rows() if row["title"] == name]
+            if len(rows) != 1:
+                return None, "The authorized window title is missing or ambiguous"
+            return self._window(rows[0]), ""
 
         @staticmethod
         def _window(row, depth=0):

@@ -1,5 +1,18 @@
 /** Public telemetry contains counts only: never prompts, deployment URLs or credentials. */
 export type TokenUsage = { input: number; output: number; total: number };
+/** Local estimates for the latest prepared request. Provider-reported usage is separate. */
+export type ModelRequestBreakdown = {
+  instructions: number;
+  currentTurn: number;
+  history: number;
+  toolResults: number;
+  toolSchemas: number;
+  other: number;
+  outputReserve: number;
+  inputLimit: number;
+  contextTokensSaved?: number;
+  sampledAt: number;
+};
 export type BudgetSnapshot = {
   since: number;
   sampledAt: number;
@@ -15,6 +28,7 @@ export type BudgetSnapshot = {
   unreportedResponses: number;
   actual: TokenUsage;
   actualInMinute: TokenUsage;
+  requestBreakdown?: ModelRequestBreakdown;
 };
 export type ModelUsage = BudgetSnapshot & {
   id: string;

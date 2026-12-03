@@ -141,11 +141,14 @@ function SourceMeasurements({
         />
       ) : null}
       {measurement.snapshot ? (
-        <ModelMeasurements
-          model={measurement.snapshot}
-          now={now}
-          stale={stale}
-        />
+        <>
+          <ModelMeasurements
+            model={measurement.snapshot}
+            now={now}
+            stale={stale}
+          />
+          <RequestBreakdown breakdown={measurement.snapshot.requestBreakdown} />
+        </>
       ) : (
         <UnknownMeasurements unused={false} />
       )}
@@ -250,6 +253,64 @@ export function ModelUsagePanel({
           {catalog.length
             ? "No hay modelos en este estado."
             : "No se encontraron modelos de la arquitectura en el reporte de consumo."}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function RequestBreakdown({
+  breakdown,
+}: {
+  breakdown: ModelUsage["requestBreakdown"];
+}) {
+  if (!breakdown) {
+    return (
+      <p className="mt-3 text-xs text-duet-ink-2">
+        Sin desglose de contexto disponible.
+      </p>
+    );
+  }
+  const fields = [
+    ["Instrucciones", breakdown.instructions],
+    ["Turno actual", breakdown.currentTurn],
+    ["Historial", breakdown.history],
+    ["Definiciones de herramientas", breakdown.toolSchemas],
+    ["Resultados de herramientas", breakdown.toolResults],
+    ["Otros", breakdown.other],
+    ["Reserva para la respuesta", breakdown.outputReserve],
+  ] as const;
+  const input = fields
+    .slice(0, -1)
+    .reduce((total, [, tokens]) => total + tokens, 0);
+  return (
+    <section
+      aria-label="Tokens por componente"
+      className="mt-4 border-t border-duet-hair pt-3"
+    >
+      <h4 className="text-sm font-medium text-duet-ink">
+        Tokens por componente
+      </h4>
+      <p className="mt-1 text-xs text-duet-ink-2">
+        Última solicitud estimada · {date.format(breakdown.sampledAt)}
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-3 tabular-nums">
+        {fields.map(([label, tokens]) => (
+          <div key={label}>
+            <dt className="text-xs text-duet-ink-2">{label}</dt>
+            <dd className="text-sm font-medium text-duet-ink">
+              {number.format(tokens)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-3 text-xs text-duet-ink-2">
+        Entrada estimada: {number.format(input)} /{" "}
+        {number.format(breakdown.inputLimit)} tokens
+      </p>
+      {Boolean(breakdown.contextTokensSaved) && (
+        <p className="mt-1 text-xs text-duet-ink-2">
+          {number.format(breakdown.contextTokensSaved ?? 0)} tokens de entrada ahorrados al preparar el contexto
         </p>
       )}
     </section>

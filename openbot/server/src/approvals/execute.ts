@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { visualReassignmentRef } from "@openbot/shared/visual-reassignment";
 import type { RunAssertion } from "../agents/callback-token";
 import type { AuditInitiator } from "../audit";
 import { PluginRefusedError } from "../plugins/store";
@@ -15,6 +16,7 @@ import {
 
 /** What carrying out an approved action needs from the deployment. Injected so it can be tested. */
 export type ApprovedActionDependencies = {
+  visualReassignment?: (action: ApprovalAction, snapshot: ApprovalContinuation) => Promise<unknown>;
   /** Resume a stored specialist action through its original governed tool. */
   workflowAction?: (
     action: ApprovalAction,
@@ -116,6 +118,11 @@ export function createApprovedActionExecutor(deps: ApprovedActionDependencies) {
         continuation: snapshot,
       });
       return "The person allowed this. Nothing has been sent yet: make the same call now, unchanged, and it goes out once.";
+    }
+    if (action.toolRef === visualReassignmentRef) {
+      if (snapshot.toolName !== "run_multi_agent_workflow" || !deps.visualReassignment)
+        throw new ApprovalRefusedError("La reasignación no corresponde a esta conversación.");
+      return deps.visualReassignment(action, snapshot);
     }
     if (snapshot.toolName === "perform_workflow_action") {
       if (!deps.workflowAction)

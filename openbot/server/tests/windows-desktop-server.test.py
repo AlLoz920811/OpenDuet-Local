@@ -30,6 +30,10 @@ class NoUIABase:
     def type(self):
         return "official action inherited"
 
+    def get_state(self):
+        windows, _ = self.get_windows(self.get_controls_handles())
+        return [window.handle for window in windows]
+
 
 class ScopedDiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -82,6 +86,24 @@ class ScopedDiscoveryTests(unittest.TestCase):
         self.assertEqual((box.left, box.top, box.right, box.bottom), (490, 490, 2668, 1330))
         self.assertEqual((box.width, box.height), (2178, 840))
         self.assertTrue(box.left < 1579 < box.right and box.top < 946 < box.bottom)
+
+    def test_installed_app_capture_only_traverses_the_foreground_window(self):
+        self.rows[0]["foreground"] = False
+        for i, (exe, class_name) in enumerate(server.APP_WINDOW_CLASSES.items(), 8):
+            self.rows.append(row(i, exe, className=class_name, foreground=True))
+            self.rows.append(row(i + 10, exe, className="#32770"))
+            self.assertEqual(self.desktop.get_state(), [i])
+            self.assertIn(1, self.desktop.get_controls_handles())
+            self.assertNotIn(i + 10, self.desktop.get_controls_handles())
+            self.rows[-2]["foreground"] = False
+
+    def test_focus_lookup_finds_exact_authorized_title_when_foreground_is_unrelated(self):
+        self.rows[0]["foreground"] = False
+        self.rows[3]["foreground"] = True
+        self.assertEqual(self.desktop._find_window_by_name("Prueba 1")[0].handle, 1)
+        self.assertIsNone(self.desktop._find_window_by_name("Prueba 4")[0])
+        self.rows.append(row(8, "winword.exe", title="Prueba 1", className="OpusApp"))
+        self.assertIsNone(self.desktop._find_window_by_name("Prueba 1")[0])
 
 
 if __name__ == "__main__":

@@ -7,12 +7,14 @@ import {
   githubRedirectUri,
   sealGithubState,
 } from "./github-oauth";
+import { GithubRepositoryError, type GithubRepositories } from "./github-repositories";
 import { PROVIDERS } from "./providers";
 import type { IdentityStore } from "./store";
 
 export type IdentityRouteOptions = {
   slackLinking?: boolean;
   github?: { clientId: string; publicUrl: string; encryptionKey: string };
+  githubRepositories?: GithubRepositories;
 };
 
 /**
@@ -110,6 +112,24 @@ export function identityRoutes(
       state: await sealGithubState(context.var.actor.id, github.encryptionKey),
     });
     return context.json({ connect: { authorizationUrl } });
+  });
+
+  app.get("/github/repositories", async (context) => {
+    if (!options.githubRepositories)
+      return context.json({ error: "La GitHub App todavía no está configurada." }, 503);
+    try {
+      const access = await options.githubRepositories.list(
+        context.var.actor.id,
+        { limit: 1 },
+        context.req.raw.signal,
+      );
+      return context.json({ access });
+    } catch (error) {
+      if (error instanceof GithubRepositoryError)
+        return context.json({ error: error.message }, error.status);
+      context.req.raw.signal.throwIfAborted();
+      return context.json({ error: "No se pudo verificar el acceso a GitHub." }, 502);
+    }
   });
 
   app.get("/links", async (context) => {

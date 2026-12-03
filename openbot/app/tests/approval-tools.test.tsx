@@ -50,10 +50,10 @@ afterEach(cleanup);
 afterAll(() => GlobalRegistrator.unregister());
 
 const direct: unknown[] = [];
-function Tools() {
+function Tools({ name }: { name: string }) {
   useFrontendTool({
-    name: "computer_click",
-    description: "Click",
+    name,
+    description: "Computer action",
     handler: async (args: Record<string, unknown>) => {
       direct.push(args);
       return { clicked: true };
@@ -62,7 +62,11 @@ function Tools() {
   return null;
 }
 
-test("a change goes to the server's gate even when nothing about approvals has loaded", async () => {
+test.each([
+  { name: "computer_click", args: { ref: "e7", snapshotId: 3 } },
+  { name: "computer_project_instructions", args: { paths: ["Prueba"], directory: true } },
+])("$name uses the approval gate with the originating chat", async ({ name, args }) => {
+  stopped.length = 0;
   const posted: { path: string; body: unknown }[] = [];
   const originalFetch = global.fetch;
   global.fetch = Object.assign(
@@ -88,17 +92,17 @@ test("a change goes to the server's gate even when nothing about approvals has l
     }) as typeof queries.invalidateQueries;
     render(
       <QueryClientProvider client={queries}>
-        <Tools />
+        <Tools name={name} />
       </QueryClientProvider>,
     );
-    const tool = registered.find((entry) => entry.name === "computer_click");
+    const tool = registered.find((entry) => entry.name === name);
     // The shape of the SDK's agent the handler reads: its subscriber hooks, thread and history.
     const toolCall = {
       id: "click-call",
       type: "function" as const,
       function: {
-        name: "computer_click",
-        arguments: '{"ref":"e7","snapshotId":3}',
+        name,
+        arguments: JSON.stringify(args),
       },
     };
     const subscribers: {
@@ -129,7 +133,7 @@ test("a change goes to the server's gate even when nothing about approvals has l
           forwardedProps: {},
         },
       });
-    const result = await tool?.handler?.({ ref: "e7", snapshotId: 3 }, {
+    const result = await tool?.handler?.(args, {
       agent,
       toolCall,
     } as never);
@@ -142,8 +146,8 @@ test("a change goes to the server's gate even when nothing about approvals has l
           runId: "run-1",
           threadId: "thread",
           toolCallId: "click-call",
-          toolName: "computer_click",
-          args: { ref: "e7", snapshotId: 3 },
+          toolName: name,
+          args,
         }),
       },
     ]);

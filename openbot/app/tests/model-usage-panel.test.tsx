@@ -40,6 +40,12 @@ const report: ModelUsageReport = {
             unreportedResponses: 0,
             actual: { input: 100, output: 20, total: 120 },
             actualInMinute: { input: 100, output: 20, total: 120 },
+            requestBreakdown: {
+              instructions: 80, currentTurn: 20, history: 10, toolResults: 121,
+              toolSchemas: 40, other: 128, outputReserve: 512, inputLimit: 24_000,
+              contextTokensSaved: 2_000,
+              sampledAt: 99_000,
+            },
           },
         },
       ],
@@ -387,4 +393,15 @@ test("input and output spend retain precision instead of contradicting the round
   expect(
     row.getByText("$0.70305 USD entrada · $0.03095 USD salida"),
   ).toBeTruthy();
+});
+
+test("consumption labels the latest request estimate separately from provider usage", () => {
+  const view = render(<ModelUsagePanel report={report} now={100_000} stale={false} />);
+  const breakdown = within(view.getByRole("region", { name: "Tokens por componente" }));
+  expect(breakdown.getByText("Resultados de herramientas")).toBeTruthy();
+  expect(breakdown.getByText("121")).toBeTruthy();
+  expect(breakdown.getByText("Reserva para la respuesta")).toBeTruthy();
+  expect(breakdown.getByText("512")).toBeTruthy();
+  expect(breakdown.getByText(/Entrada estimada: 399 \/ 24,000 tokens/)).toBeTruthy();
+  expect(breakdown.getByText(/2,000 tokens de entrada ahorrados/)).toBeTruthy();
 });

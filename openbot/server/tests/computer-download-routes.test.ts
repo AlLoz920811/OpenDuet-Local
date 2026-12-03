@@ -157,3 +157,31 @@ describe("the public computer file download route", () => {
     }
   });
 });
+
+test("workspace video streams MP4 through the same policy without making other files inline", async () => {
+  const mp4 = Uint8Array.from([0, 0, 0, 20, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 105, 115, 111, 109]);
+  let checkedPath = "";
+  const gateway = {
+    downloadFile: async (_bot: string, _actor: AuthenticatedActor, { path }: { path: string }) => {
+      checkedPath = path;
+      const bytes = path === "reel.mp4" ? mp4 : new TextEncoder().encode("<script>alert(1)</script>");
+      return { bytes: bytes.byteLength, name: path, body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 7));
+          controller.enqueue(bytes.subarray(7));
+          controller.close();
+        },
+      }) };
+    },
+  } as unknown as ComputerGateway;
+  const path = "http://openbot.test/bot-17/files/video?path=";
+  const video = await appFor(gateway).request(path + "reel.mp4");
+  expect(checkedPath).toBe("reel.mp4");
+  expect(video.status).toBe(200);
+  expect(video.headers.get("content-type")).toBe("video/mp4");
+  expect(video.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(new Uint8Array(await video.arrayBuffer())).toEqual(mp4);
+  expect((await appFor(gateway).request(path + "renamed.mp4")).status).toBe(415);
+  expect((await appFor(gateway).request(path + "evil.html")).status).toBe(400);
+  expect((await appFor(gateway, async () => false).request(path + "reel.mp4")).status).toBe(404);
+});

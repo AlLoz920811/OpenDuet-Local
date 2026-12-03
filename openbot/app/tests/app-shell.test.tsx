@@ -29,6 +29,7 @@ import { authKeys } from "@/lib/auth/queries";
 import { deploymentKeys } from "@/lib/deployment/queries";
 import { type DuetChannel, duetChannelKeys } from "@/lib/duet-channels/queries";
 import { Route as ActivityRoute } from "@/routes/_authed/_app/activity";
+import { Route as MakeRoute } from "@/routes/_authed/_app/make";
 import { Route as InboxRoute } from "@/routes/_authed/_app/inbox";
 import { Route as PageLinkRoute } from "@/routes/_authed/_app/pages.$pageId";
 import { Route as PagesRoute } from "@/routes/_authed/_app/pages.index";
@@ -111,15 +112,13 @@ const pending = (id: string) => ({
   },
 });
 
-test("the paths of the three tabs, and no tab for the pages the menu opens", () => {
+test("the paths of the two tabs, and no tab for the pages the menu opens", () => {
   expect(tabForPath("/")).toBe("chat");
   expect(tabForPath("/tasks")).toBe("tasks");
   expect(tabForPath("/tasks/")).toBe("tasks");
-  expect(tabForPath("/make")).toBe("make");
-  // Something open over the grid is still the Make tab, and a task open over Tasks still Tasks.
-  expect(tabForPath("/make/page-1")).toBe("make");
+  expect(tabForPath("/make")).toBeNull();
+  expect(tabForPath("/make/page-1")).toBeNull();
   expect(tabForPath("/make/page-1/more")).toBeNull();
-  // Pages became Make; its old paths redirect before a tab is drawn.
   expect(tabForPath("/pages")).toBeNull();
   expect(tabForPath("/tasks/task-1")).toBe("tasks");
   expect(tabForPath("/tasks/task-1/more")).toBeNull();
@@ -138,7 +137,7 @@ test("the paths of the three tabs, and no tab for the pages the menu opens", () 
   expect(shortcutForPath("/routines/")).toBeNull();
   expect(shortcutForPath("/capabilities/skills")).toBe("skills");
   expect(shortcutForPath("/capabilities/memory")).toBe("memory");
-  expect(shortcutForPath("/agents/")).toBe("agents");
+  expect(shortcutForPath("/agents/")).toBeNull();
 });
 
 test("main navigation draws the tabs and shortcuts, with the current one marked", async () => {
@@ -152,8 +151,6 @@ test("main navigation draws the tabs and shortcuts, with the current one marked"
   expect(links.map((link) => link.textContent)).toEqual([
     "Chat",
     "Tareas programadas",
-    "Crear",
-    "Agentes",
     "Consumo",
     "Habilidades",
     "Memoria",
@@ -163,18 +160,12 @@ test("main navigation draws the tabs and shortcuts, with the current one marked"
   expect(links.map((link) => link.getAttribute("href"))).toEqual([
     "/",
     "/tasks",
-    "/make",
-    "/agents",
     "/usage",
     "/capabilities/skills",
     "/capabilities/memory",
     "/connections",
     "/settings",
   ]);
-  // Make's glyph is the spark, not Pages' sheet of paper.
-  expect(links[2]?.querySelector("svg path")?.getAttribute("d")).toMatch(
-    /^M10\.6 3\.6/,
-  );
   expect(within(nav).getByRole("link", { current: "page" }).textContent).toBe(
     "Tareas programadas",
   );
@@ -201,12 +192,16 @@ function redirectOf(beforeLoad: unknown, input: unknown = {}): unknown {
   return undefined;
 }
 
-test("/activity and /pages, where earlier links point, go to Make", () => {
-  expect(redirectOf(ActivityRoute.options.beforeLoad)).toMatchObject({
-    options: { to: "/make", replace: true },
+test("older gallery links redirect to Chat and Activity links redirect to Tasks", () => {
+  expect(redirectOf(MakeRoute.options.beforeLoad, { location: { pathname: "/make/" } })).toMatchObject({
+    options: { to: "/", replace: true },
   });
+  expect(redirectOf(MakeRoute.options.beforeLoad, { location: { pathname: "/make/deck-1" } })).toBeUndefined();
   expect(redirectOf(PagesRoute.options.beforeLoad)).toMatchObject({
-    options: { to: "/make", replace: true },
+    options: { to: "/", replace: true },
+  });
+  expect(redirectOf(ActivityRoute.options.beforeLoad)).toMatchObject({
+    options: { to: "/tasks", replace: true },
   });
 });
 
@@ -235,7 +230,9 @@ test("the redirects land where they say when a router follows them", async () =>
     });
   const router = createRouter({
     routeTree: root.addChildren([
-      route("/make"),
+      route("/"),
+      route("/tasks"),
+      route("/make", MakeRoute.options.beforeLoad),
       route("/make/$pageId"),
       route("/pages/", PagesRoute.options.beforeLoad),
       route("/pages/$pageId", PageLinkRoute.options.beforeLoad),
@@ -244,25 +241,14 @@ test("the redirects land where they say when a router follows them", async () =>
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   for (const [from, to] of [
-    ["/pages", "/make"],
+    ["/make", "/"],
+    ["/pages", "/"],
     ["/pages/deck-1", "/make/deck-1"],
-    ["/activity", "/make"],
+    ["/activity", "/tasks"],
   ] as const) {
     await router.navigate({ to: from as never });
     await waitFor(() => expect(router.state.location.pathname).toBe(to));
   }
-});
-
-test("on a page open over the grid, the Make tab is the one drawn current", async () => {
-  inbox = { requests: [], questions: [] };
-  serving();
-  const view = draw(<TabBar current="make" />, undefined, "/make");
-  const nav = await view.findByRole("navigation", {
-    name: "Navegación principal",
-  });
-  expect(within(nav).getByRole("link", { current: "page" }).textContent).toBe(
-    "Crear",
-  );
 });
 
 test("scheduled tasks do not count unrelated approvals and questions", async () => {
@@ -287,7 +273,7 @@ test("scheduled tasks do not count unrelated approvals and questions", async () 
   expect(
     await view.findByRole("link", { name: "Tareas programadas" }),
   ).toBeTruthy();
-  expect(view.getByRole("link", { name: "Crear" })).toBeTruthy();
+  expect(view.queryByRole("link", { name: "Crear" })).toBeNull();
 });
 
 test("scheduled tasks do not include badges from background task activity", async () => {
@@ -1073,8 +1059,6 @@ const MANAGE = [
   ["Habilidades", "/capabilities/skills"],
   ["Memoria", "/capabilities/memory"],
   ["Tareas programadas", "/tasks"],
-  ["Crear", "/make"],
-  ["Agentes", "/agents"],
   ["Consumo", "/usage"],
   ["Reglas de aprobación", "/settings/approvals"],
   ["Administración", "/admin"],

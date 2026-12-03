@@ -5,21 +5,19 @@ import { DURATION, EASE_OUT } from "@/lib/motion";
 import { useReducedMotionPreference } from "@/lib/reduced-motion";
 import { cn } from "@/lib/utils";
 
-export type ShellTab = "chat" | "tasks" | "make";
+export type ShellTab = "chat" | "tasks";
 
 const TABS: {
   id: ShellTab;
-  to: "/" | "/tasks" | "/make";
+  to: "/" | "/tasks";
   icon: DuetIconName;
   label: string;
 }[] = [
   { id: "chat", to: "/", icon: "chat", label: "Chat" },
   { id: "tasks", to: "/tasks", icon: "repeat", label: "Tareas programadas" },
-  { id: "make", to: "/make", icon: "sparkle", label: "Crear" },
 ];
 
 const DESKTOP_SHORTCUTS = [
-  { id: "agents", to: "/agents", icon: "agents", label: "Agentes" },
   { id: "usage", to: "/usage", icon: "activity", label: "Consumo" },
   {
     id: "skills",
@@ -63,7 +61,7 @@ const NAV_ITEMS = [
 
 /**
  * Which tab a path belongs to, or null for a page pushed over the app. Something open over the
- * Make grid (`/make/<id>`) is still the Make tab, and a task over Tasks is still Tasks. A channel
+ * Tasks list is still Tasks. A channel
  * (`/channels/<id>`) is a conversation like Chat's, under Chat's tab. A conversation opened from
  * the menu (`/channel/<id>`) is not Chat: it is a page, with a back disc and no tab bar
  * (parity-spec 2.9).
@@ -80,7 +78,6 @@ export function tabForPath(pathname: string): ShellTab | null {
     /^\/tasks\/[^/]+$/.test(path)
   )
     return "tasks";
-  if (path === "/make" || /^\/make\/[^/]+$/.test(path)) return "make";
   return null;
 }
 
@@ -88,8 +85,6 @@ export function tabForPath(pathname: string): ShellTab | null {
 export function TabBar({
   current,
   desktopOnly = false,
-  onMenu,
-  menuOpen = false,
 }: {
   current: ShellSection | null;
   desktopOnly?: boolean;
@@ -113,10 +108,9 @@ export function TabBar({
           <Link
             /*
              * What is announced is what is drawn: the tab `current` names carries aria-current. The
-             * router sets it on its own active link too. Only Tasks and Make stay active on their
-             * child pages.
+             * router sets it on its own active link too. Tasks stays active on its child pages.
              */
-            activeOptions={{ exact: tab.id !== "tasks" && tab.id !== "make" }}
+            activeOptions={{ exact: tab.id !== "tasks" }}
             aria-current={on ? "page" : undefined}
             aria-label={tab.label}
             className={cn(
@@ -155,17 +149,6 @@ export function TabBar({
           </Link>
         );
       })}
-      {onMenu ? (
-        <button
-          aria-expanded={menuOpen}
-          className="type-sub mt-auto hidden min-h-11 shrink-0 items-center gap-3 rounded-xl px-3 py-2 text-left text-duet-ink-2 transition-colors hover:bg-duet-tile hover:text-duet-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-duet-accent lg:flex"
-          onClick={onMenu}
-          type="button"
-        >
-          <DuetIcon name="chat" size={20} />
-          Conversaciones
-        </button>
-      ) : null}
     </nav>
   );
 }

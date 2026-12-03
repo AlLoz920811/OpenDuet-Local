@@ -68,6 +68,37 @@ test("project instructions include only destination ancestors, even for new file
   ]);
 });
 
+describe("conversation and development directories", () => {
+  test("retrying a folder creates only that folder and preserves its contents", async () => {
+    const ws = workspace();
+    await Promise.all([ws.ensureDirectory("Equipo Norte"), ws.ensureDirectory("Equipo Norte")]);
+    await ws.write("Equipo Norte/note.txt", "original");
+    await ws.ensureDirectory("Equipo Norte");
+    expect((await ws.read("Equipo Norte/note.txt")).text).toBe("original");
+    await expect(ws.ensureDirectory("Equipo Norte/note.txt")).rejects.toThrow();
+    await expect(ws.ensureDirectory("../otro")).rejects.toThrow();
+  });
+
+  test("a contextual project gets its own guide and bounded shell scope", async () => {
+    const ws = workspace();
+    const path = "Sandbox/agenda-de-turnos";
+    expect(await ws.projectDefaults([path], true)).toEqual([path + "/AGENTS.md"]);
+    expect((await ws.initializeProjectDefault(path + "/AGENTS.md")).created).toBe(true);
+    expect((await ws.projectInstructionScope([path], true)).writableDirectories
+      .map(p => p.split(sep).join("/"))).toEqual([path]);
+    await expect(ws.projectInstructionScope(["Sandbox"], true)).rejects.toThrow();
+  });
+
+  test("an explicitly named code project gets a guide at the requested root", async () => {
+    const ws = workspace();
+    await ws.ensureDirectory("Portal local");
+    expect((await ws.initializeProjectDefault("Portal local/AGENTS.md", true)).created).toBe(true);
+    await ws.write("Portal local/AGENTS.md", "Regla propia");
+    expect((await ws.initializeProjectDefault("Portal local/AGENTS.md", true)).created).toBe(false);
+    expect((await ws.read("Portal local/AGENTS.md")).text).toBe("Regla propia");
+  });
+});
+
 describe("new project defaults", () => {
   test("discovery is read-only and initialization copies the exact template before code edits", async () => {
     const ws = workspace();
@@ -222,18 +253,15 @@ describe("reading and writing inside the workspace", () => {
 });
 
 describe("listing the workspace", () => {
-  test("lists files and folders, recursively, relative to the root", async () => {
+  test("lists only immediate files and folders, relative to the root", async () => {
     const ws = workspace();
     await ws.write("notes.md", "top level");
     await ws.write("reports/august/summary.csv", "nested");
 
     const listing = await ws.list();
     const paths = listing.entries.map((e) => e.path).sort();
-    // Folders included, so a Bot can see the shape rather than only the leaves.
-    expect(paths).toEqual([
-      "notes.md",
-      "reports",
-      "reports/august",
+    expect(paths).toEqual(["notes.md", "reports"]);
+    expect((await ws.list("reports/august")).entries.map((e) => e.path)).toEqual([
       "reports/august/summary.csv",
     ]);
     expect(listing.truncated).toBe(false);
@@ -244,7 +272,7 @@ describe("listing the workspace", () => {
     await ws.write("a/b.txt", "12345");
     const byPath = new Map((await ws.list()).entries.map((e) => [e.path, e]));
     expect(byPath.get("a")).toMatchObject({ kind: "folder" });
-    expect(byPath.get("a/b.txt")).toMatchObject({ kind: "file", bytes: 5 });
+    expect((await ws.list("a")).entries[0]).toMatchObject({ path: "a/b.txt", kind: "file", bytes: 5 });
   });
 
   test("an empty workspace lists nothing, rather than failing", async () => {
@@ -261,7 +289,7 @@ describe("listing the workspace", () => {
     expect(paths).toEqual(["reports/one.txt"]);
   });
 
-  test("listing is bounded and says when it was cut", async () => {
+  test("pagination is bounded, deterministic and reaches the last page", async () => {
     const ws = createWorkspace(root, {
       readBytes: 1000,
       writeBytes: 1000,
@@ -269,8 +297,15 @@ describe("listing the workspace", () => {
     });
     for (const n of [1, 2, 3, 4, 5]) await ws.write(`f${n}.txt`, "x");
     const listing = await ws.list();
-    expect(listing.entries).toHaveLength(3);
+    expect(listing.entries.map(({ path }) => path)).toEqual(["f1.txt", "f2.txt", "f3.txt"]);
     expect(listing.truncated).toBe(true);
+    expect(listing.nextCursor).toBe("f3.txt");
+    const next = await ws.list(".", { limit: 3, cursor: listing.nextCursor });
+    expect(next.entries.map(({ path }) => path)).toEqual(["f4.txt", "f5.txt"]);
+    expect(next.truncated).toBe(false);
+    expect(next.nextCursor).toBeUndefined();
+    await expect(ws.list(".", { limit: 31 })).rejects.toThrow(WorkspaceFileError);
+    await expect(ws.list(".", { cursor: "../" })).rejects.toThrow(WorkspaceFileError);
   });
 
   test("shows sibling folders before a large project fills the listing", async () => {
@@ -292,7 +327,7 @@ describe("listing the workspace", () => {
         .map((entry) => entry.path)
         .sort(),
     ).toEqual(["PROJECTS/first", "PROJECTS/second"]);
-    expect(listing.truncated).toBe(true);
+    expect(listing.truncated).toBe(false);
   });
 
   test("listing cannot escape the workspace either", async () => {

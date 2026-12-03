@@ -12,6 +12,7 @@ import {
   seedMessage,
   stashFirstMessage,
 } from "@/components/channels/transcript-messages";
+import { PersonalBoard } from "./personal-board";
 import { ChatSuggestionProvider } from "@/components/shell/chat-suggestion";
 import { useCheckInNotifications } from "@/components/shell/check-in-notifier";
 import { primaryBot } from "@/lib/agents/primary-bot";
@@ -39,6 +40,15 @@ import { newId } from "@/lib/new-id";
  * no channel yet, the first message makes one and the conversation carries on in place.
  */
 export function ChatScreen() {
+  const agents=useQuery(agentListQueryOptions());
+  const bot=primaryBot(agents.data);
+  const home=useQuery({queryKey:["personal-chat-home",bot?.id],enabled:!!bot,queryFn:()=>client<AgentChannel>("/api/openduet/chat-jobs/home?bot="+encodeURIComponent(bot!.id),"channel"),staleTime:Infinity});
+  if(!bot||home.isError)return <LegacyChatScreen/>;
+  if(!home.data)return null;
+  return <PersonalBoard key={home.data.id} channelId={home.data.id} bot={bot.id}><OngoingChat bot={bot} channel={home.data} topic={null}/></PersonalBoard>;
+}
+
+function LegacyChatScreen() {
   const agents = useQuery(agentListQueryOptions());
   const bot = primaryBot(agents.data);
   const channels = useInfiniteQuery(channelListQueryOptions());
@@ -207,6 +217,7 @@ function FirstMessage({
   return (
     <ConversationView
       inShell
+      locationConsent={bot.id === "openduet"}
       messages={sent ? [sent] : []}
       notice={
         error ? (
@@ -218,7 +229,6 @@ function FirstMessage({
       // The composer keeps the draft for another try when this throws.
       onSubmit={(draft) => start(draft.text)}
       pending={starting}
-      placeholder={`Escribe a ${bot.name}`}
     />
   );
 }

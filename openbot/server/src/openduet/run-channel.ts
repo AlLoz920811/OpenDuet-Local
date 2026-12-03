@@ -39,7 +39,12 @@ const store = new AsyncLocalStorage<RunChannel | null>();
 
 /** The dressed channel the current run is in, or null for Everything and anywhere else. */
 export function currentRunChannelId(): string | null {
-  return store.getStore()?.channelId ?? null;
+  const channel = store.getStore();
+  return channel?.workspaceOnly ? null : channel?.channelId ?? null;
+}
+
+export function currentRunWorkspaceFolder(): string | undefined {
+  return store.getStore()?.workspaceFolder;
 }
 
 /** The id of the system message, so a run that already carries one is not told twice. */
@@ -47,11 +52,15 @@ export const RUN_CHANNEL_MESSAGE_ID = "openduet:channel";
 
 /** What the Bot is told about the channel it is working in. */
 export function runChannelGuidance(channel: RunChannel): string | null {
-  if (!channel.purpose) return null;
+  const folder = channel.workspaceFolder
+    ? "Conversation working directory relative to /workspace: " + JSON.stringify(channel.workspaceFolder) + "."
+    : "";
+  if (!channel.purpose) return folder || null;
   return [
     `This conversation is the person's channel "${channel.name}". What they want you to know about it, in their words: ${channel.purpose}`,
     "That is the channel's purpose as they set it now: if anything earlier in this conversation says otherwise, it was changed since. Keep the work here about that purpose. Tasks you start or add here belong to this channel.",
-  ].join("\n");
+    folder,
+  ].filter(Boolean).join("\n");
 }
 
 /** The description of the context entry, so a run that already carries one is not told twice. */

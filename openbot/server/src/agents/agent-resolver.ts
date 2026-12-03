@@ -14,7 +14,10 @@ import {
   type ToolSelection,
 } from "../copilot";
 import type { AcquireLearnedSkills } from "../learning/runtime";
+import type { ProjectMemory } from "../memory/cortexdb-pilot";
 import type { LoadPersonalMemory } from "../memory/tools";
+import type { ReadChatReceipt } from "./chat-context";
+import type { RecallSavedLink } from "../openduet/saved-link-index";
 import type { AgentActor } from "./profile-types";
 
 export type AgentResolutionContext = {
@@ -69,6 +72,9 @@ export type ActorAgentResolverDependencies = {
   markAttachmentsSentForActor?: (actorId: string) => MarkAttachmentsSent;
   acquireLearnedSkills?: AcquireLearnedSkills;
   loadPersonalMemoryForActor?: (actorId: string) => LoadPersonalMemory;
+  projectMemoryForActor?: (actorId: string) => ProjectMemory | undefined;
+  readChatReceiptForActor?: (actor: AgentActor) => ReadChatReceipt;
+  recallSavedLinkForActor?: (actor: AgentActor) => RecallSavedLink | undefined;
 };
 
 /**
@@ -112,6 +118,9 @@ export function createActorAgentResolver(
       deps.markAttachmentsSentForActor?.(actor.id),
       deps.acquireLearnedSkills,
       deps.loadPersonalMemoryForActor?.(actor.id),
+      deps.projectMemoryForActor?.(actor.id),
+      deps.recallSavedLinkForActor?.(actor),
+      deps.readChatReceiptForActor?.(actor),
     );
 
   const resolveAgentsForActor = async (actor: AgentActor) =>

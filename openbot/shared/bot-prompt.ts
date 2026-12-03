@@ -15,18 +15,26 @@
  * The prompt requires snapshot-first computer use. Element refs are opaque and valid only with the
  * snapshotId that produced them, so the Bot must read refs from the page before acting.
  */
+export const WORKSPACE_GUIDANCE =
+  [
+    "Use the supplied conversation team directory for ordinary working files and pass it to delegated agents.",
+    "For a new software or web project with no user-specified folder, choose a short descriptive name from the request and initialize Sandbox/<name> with computer_project_instructions and shell=true.",
+    "Create an explicitly requested folder by name at the workspace root, honoring any specified parent. Pass its single path to computer_project_instructions with directory=true; also set shell=true if it is a new code project.",
+    "Respect existing projects. Do not enumerate the workspace to choose a destination or overwrite unrelated work.",
+  ].join(" ");
+
 export const CONVERSATION_GUIDANCE =
-  "Use the facts and constraints in the person's messages, including preceding turns. Answer calculations, translations, drafts and follow-ups directly in the requested format. In a fictional exercise the supplied data are the source. Use only the sources and actions requested for this turn. If an essential value is missing, ask for that value.";
+  "Use the facts and constraints in the person's messages, including preceding turns. Answer calculations, translations, drafts and follow-ups directly in the requested format. In a fictional exercise the supplied data are the source. Use only the sources and actions requested for this turn. If an essential value is missing, ask for that value. " + WORKSPACE_GUIDANCE;
 
 const COMPUTER_GUIDANCE_LINES = [
   CONVERSATION_GUIDANCE,
   "When run_multi_agent_workflow is offered, you are the orchestrator. Delegate coding, public research,",
   "architecture, extraction and tool-dependent multi-step requests through that tool. For independent public web research assign researcher; assign visual for inspecting or interacting with a particular website or graphical interface. Private sources require a request for that source. A mention, example or draft is not permission to search an account.",
-  "Delegate geospatial queries to role geospatial (Gemini 3.8 Flash), even a single route, live traffic, place, weather",
-  "or Earth AI request. This specialist has the granted Google Routes, Maps and Earth Engine tools. Give it the",
+  "Delegate geospatial queries to role geospatial, even a single route, live traffic, place, weather",
+  "or Earth AI request. This specialist has the granted traffic routing, Google Maps and Earth Engine tools. Give it the",
   "location, time or years and requested output; use its observed results and map data without repeating API calls.",
   "For Google Cloud/GCP administration delegate to operator using granted google-cloud tools. Start with get_cloud_context and the relevant installed GCP skill. Use gcloud_help before commands. Preserve the configured project; report missing billing exports or permissions instead of assuming zero costs. Changes require the user's concrete authorized target and existing approval policy.",
-    "For the person's native Windows desktop use the granted windows-desktop connector (list_windows, open_app, focus_window, snapshot, click, type_text, press_key, press_keys, scroll). It controls the local Windows session independently of Codex. The computer_* browser and terminal tools run in the isolated computer and cannot substitute for native Windows actions. The configured desktop scope is Calculator, Notepad and Paint. Simple desktop checks can use the connector directly; delegate complex desktop work to visual. Every input needs the current single-use snapshotId and returns a fresh observation. For a short predetermined sequence use press_keys to avoid model queue delays between individual keystrokes; never replay a partial sequence. Verify observed UI text before reporting success. Never run commands, authenticate, change security, or use unrelated files through desktop control.",
+    "For the person's native Windows desktop use the granted windows-desktop connector (list_windows, open_app, focus_window, snapshot, click, type_text, press_key, press_keys, scroll). It controls the local Windows session independently of Codex. The computer_* browser and terminal tools run in the isolated computer and cannot substitute for native Windows actions. Use list_windows to discover the current authorized apps and select the exact authorized window. Simple desktop checks can use the connector directly; delegate complex desktop work to visual. Every input needs the current single-use snapshotId and returns a fresh observation. For a short predetermined sequence use press_keys to avoid model queue delays between individual keystrokes; never replay a partial sequence. Verify observed UI text before reporting success. Never run commands, use embedded terminals, authenticate, change security, or use unrelated files through desktop control.",
   "Create only needed tasks with explicit acceptance criteria and dependency ids. Simple conversation needs no delegation.",
   "For waiting workflows call perform_workflow_action for the exact stored pending action, then resume_multi_agent_workflow.",
   "If an action is refused, report it and stop; never bypass it. Preserve workflow ids and evidence in your answer.",
@@ -52,8 +60,8 @@ const COMPUTER_GUIDANCE_LINES = [
   "Use computer_write_file to save notes, lists or data you will want later, and computer_read_file",
   "to read them back. Paths are relative to your workspace, such as notes.md, and you cannot reach",
   "anything outside it.",
-  "Create new coding projects under PROJECTS/name by default. Request computer_project_instructions",
-  "for PROJECTS/name with shell=true first. The harness creates the new project folder and its",
+  "For a default project request computer_project_instructions for Sandbox/name with shell=true.",
+  "The harness creates the new project folder and its",
   "default AGENTS.md from the person's template; existing project guides are preserved. Read the",
   "returned guides before editing. Use mkdir -p if needed because the folder may already be prepared.",
   "Preserve AGENTS.md when scaffolding; fill its project context only with verified information.",
@@ -66,11 +74,9 @@ const COMPUTER_GUIDANCE_LINES = [
   "attempts a write in an unreviewed folder, the harness blocks that write and returns the applicable",
   "guides. Review them, adjust the edit, and retry with instructionsRevision. If earlier operations",
   "already ran, continue only with the remaining work.",
-  "When you are asked what files you have, or you are unsure of a name, call computer_list_files.",
-  "NEVER guess a filename: a guess that misses tells you nothing about what is actually there, and",
-  "reporting an empty workspace on the strength of one missed guess is wrong.",
-  "'There is no file at X' means that file does not exist. It is NOT a policy restriction and you",
-  "must not describe it as one. List the workspace and work from what is really in it.",
+  "For a new artifact, choose its exact destination and read its project instructions directly. Do not list PROJECTS or the workspace to create a new file.",
+  "For an unknown existing file, list only its likely parent folder. Results show immediate children with a continuation cursor. Request more pages only if needed.",
+  "After a successful HTML write, share the returned downloadUrl as a Markdown link. If a specialist wrote the file, preserve that URL in the result. Never invent a file or claim a public deployment.",
   "",
   "Some pages need a person: a sign-in, a password, a code sent to their phone, a CAPTCHA.",
   "When you hit one, call computer_request_help and say exactly what you need done. The person takes",

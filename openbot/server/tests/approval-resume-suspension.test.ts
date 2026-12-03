@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { HeadlessToolSuspension } from "@openbot/toolkit/headless-tools";
+import { ThreadLockBusyError } from "@openbot/toolkit/lease";
 import { createPersonResponseTick } from "../src/approvals/person-response-sweep";
 import { createApprovalResumeTick } from "../src/approvals/resume-sweep";
 import { routineRuns } from "../src/db/schema";
@@ -10,6 +11,25 @@ import { routineRuns } from "../src/db/schema";
  * the turn on again from here and repeated what it had already done (the same email sent again).
  */
 describe("carrying a decision out, when the conversation stops on another", () => {
+  test("a busy thread defers even the last claimed attempt without abandoning its receipt", async () => {
+    let deferred: unknown;
+    const tick = createApprovalResumeTick({
+      approvalQueue: {
+        claim: async () => [{
+          kind: "approval.resume", key: "approval-1", attempts: 5,
+          payload: { approvalId: "approval-1", ownerUserId: "owner" },
+        }],
+        release: async (input: unknown) => { deferred = input; return true; },
+      } as never,
+      approvalService: {
+        resume: async () => { throw new ThreadLockBusyError("held"); },
+      } as never,
+      approvalOwner: "worker",
+    } as Parameters<typeof createApprovalResumeTick>[0]);
+    await tick();
+    expect(deferred).toMatchObject({ key: "approval-1", owner: "worker", unstarted: true });
+  });
+
   test("finishes the decision once, never retries it, and moves a waiting routine on", async () => {
     const calls: string[] = [];
     /** A query builder that records which tables were written and answers every read with nothing. */

@@ -1,6 +1,8 @@
-# Agentes de Motion Graphics en OpenDuet
+# Motion Creative en OpenDuet
 
-Esta arquitectura ejecuta especialistas dentro del workflow del bot `openduet`; no crea once bots independientes ni concede herramientas globales. El catálogo versionado está en `server/src/openduet/multiagent/motion.ts`. Los modelos y esfuerzos de esa fuente prevalecen sobre esta tabla.
+**Motion Creative** es el equipo creativo de OpenDuet. Sus especialistas se ejecutan dentro del flujo del bot `openduet`. La tabla registra la configuración heredada. Consulta `GET /api/multi-agent/models` para conocer los modelos y herramientas configurados en la instancia activa.
+
+Cada trabajo nuevo usa Gemini 4 en Vertex AI. Si un modelo falla por facturación, credenciales, cuota u otro error de inferencia, el equipo pasa a GPT‑6.2 en Foundry y después a Claude en AWS Bedrock. La [tabla de Motion Creative](../../motion_creative_agents.md) recoge las asignaciones por especialista. El flujo guarda el nivel de respaldo con sus recibos, resultados y aprobaciones para continuar al reanudarse. Si se agotan los tres niveles, el orquestador responde «El equipo creativo no está disponible. Favor de contactar a soporte técnico.».
 
 | Perfil | Modelo / esfuerzo | Trabajo | Herramientas permitidas por el perfil | Skills principales |
 |---|---|---|---|---|
@@ -17,6 +19,26 @@ Esta arquitectura ejecuta especialistas dentro del workflow del bot `openduet`; 
 | Auxiliar | gpt-6-luna / medium | Inventario y trazabilidad | Lectura de archivos e instrucciones | cinematic-storyboard, cinematic-media-pipeline |
 
 Todos reciben `motion_list_skills` y `motion_read_skill`: únicamente muestran las skills asignadas al perfil que estén concedidas actualmente a OpenDuet. Los permisos del bot, la política del equipo y el alcance del usuario siguen aplicando. Un nombre de modelo configurado no acredita acceso: revisar el estado real de modelos antes de una ejecución.
+
+## Paquete de generación multimedia
+
+El [inventario de modelos creativos](../../creative_model_table.md) alimenta una selección por operación. Se mantienen los parámetros del encargo y el permiso de cada herramienta. El respaldo se activa por cada generación, con el conector y el esquema del modelo elegido.
+
+| Operación | Primera opción | Respaldos compatibles |
+|---|---|---|
+| Imagen | Nano Banana 2 Lite para creación rápida y GPT Image 2.6 Sunburst para alta resolución o detalle | Nano Banana 2 Lite en otra conexión, GPT Image 2.5 Sunburst y Flare, Seedream 5.0 Flash y Z-Image Turbo según formato |
+| Edición de imagen | GPT Image 2.6 Sunburst Edit | GPT Image 2.5 Sunburst Edit y Nano Banana 2 Lite Edit |
+| Animación | Kling 3.0 Pro | Seedance 2.5, MiniMax H3 y Kling 3.0 Turbo Pro. Para video desde texto, Seedance 2.5 también tiene respaldo mediante Higgsfield |
+| Avatar con locución | Kling Avatar v2 Pro | Kling Avatar v2 Standard con el mismo retrato y audio |
+| Locución | Eleven v4 mediante la conexión directa de voz | Eleven v4 mediante WaveSpeedAI, con el mismo ID de voz |
+| Audio generativo | Seed Audio 1.0 | Seed Audio 1.5 y Mirelo para audio que parte de texto |
+| Transferencia de movimiento | Kling 3.0 Pro Motion Control | Kling 2.6 Pro Motion Control |
+| Edición de video | Kling O3 Pro | Kling O3 Standard y MiniMax H3 según los requisitos de formato y sonido |
+| Extensión de video | MiniMax H3 Video Extend | Seedance 2.5 Video Extend |
+
+La cotización se guarda por modelo. Se omiten opciones incompatibles, inaccesibles o con saldo confirmado por debajo del precio. Una autorización corresponde al modelo y a los parámetros cotizados. La ejecución siguiente usa la autorización habitual de su propio conector. Un envío con resultado incierto queda pendiente hasta reconciliar el recibo. Los flujos de avatar con adjuntos privados mantienen la ruta de carga y aprobación asignada al chat. Si se agotan las rutas compatibles, el orquestador muestra el aviso específico de la operación, como «Servicio de animación no disponible. Favor de contactar a soporte técnico.».
+
+Para videos con una duración final definida, OpenDuet decodifica el archivo y mide el reloj del MP4 antes de publicarlo en el chat. Si sobran fotogramas, recorta la copia local. Si falta un margen de hasta tres fotogramas a 24 fps, sostiene el último fotograma. Comprueba de nuevo la duración y el formato solicitados. Una entrega guardada puede volver a verificarse con su recibo dentro del chat original.
 
 ## Flujo de trabajo
 
@@ -95,7 +117,7 @@ Blender requiere un conector concedido y operativo o el ejecutable comprobado en
 
 La integración incluida es [Blender local](blender-local.md): CLI con escenas declarativas nuevas y previews, sin Python arbitrario del modelo ni acceso a la escena interactiva. El paquete `ffmpeg` del Dockerfile del equipo administrado incorpora FFmpeg y FFprobe; verificar las versiones del contenedor activo, pues modificar el Dockerfile no actualiza un contenedor existente por sí solo.
 
-El runtime Motion permite `computer_run_command` sólo a los perfiles `computer:"execute"`, sujeto al gateway, los permisos y el backend configurado: un equipo administrado puede ofrecer terminal; Local Chrome la deshabilita. Hay que verificar el backend activo antes de afirmar disponibilidad. Host Access es independiente: `host_run_command` necesita conexión nativa, una carpeta concedida, su sandbox y confirmación; sus comandos funcionan sin red. Consultar `/api/multi-agent/models` para conocer las herramientas expuestas, que por sí solas no prueban una ejecución. Publicador dispone de consultas Azure de lectura y no recibe una mutación nativa de Azure por incorporar esta arquitectura.
+El runtime de Motion Creative permite `computer_run_command` sólo a los perfiles `computer:"execute"`, sujeto al gateway, los permisos y el backend configurado: un equipo administrado puede ofrecer terminal; Local Chrome la deshabilita. Hay que verificar el backend activo antes de afirmar disponibilidad. Host Access es independiente: `host_run_command` necesita conexión nativa, una carpeta concedida, su sandbox y confirmación; sus comandos funcionan sin red. Consultar `/api/multi-agent/models` para conocer las herramientas expuestas, que por sí solas no prueban una ejecución. Publicador dispone de consultas Azure de lectura y no recibe una mutación nativa de Azure por incorporar esta arquitectura.
 
 ## Verificación y operación
 

@@ -3,12 +3,14 @@ import type { HeadlessTool } from "@openbot/toolkit/headless-tools";
 import type { Database } from "../src/db/client";
 import { checkAcceptance } from "../src/openduet/multiagent/acceptance";
 import {
+  gemini4Enabled,
   type Task,
   type Workflow,
   WorkflowWaiting,
 } from "../src/openduet/multiagent/contracts";
 import {
   checkDelegationCapabilities,
+  missingRequiredTools,
   routeDelegation,
 } from "../src/openduet/multiagent/delegation";
 import { createAgentRunner } from "../src/openduet/multiagent/runners";
@@ -44,17 +46,25 @@ test("the chat workflow routes a legacy browser assignment and reuses its identi
   let granted = true;
   const catalogRoles: string[] = [];
   const rows = new Map<string, Workflow>();
-  const runtime = createMultiAgentRuntime({
-    database: {} as Database,
-    project: "synthetic-project",
-    key: "synthetic",
-    toolsFor: async (_, task) => {
-      catalogRoles.push(task.role);
-      return task.role === "visual" && granted
-        ? [tool("computer_navigate")]
-        : [];
-    },
-  });
+  const previousBase = process.env.OPENAI_BASE_URL;
+  let runtime: ReturnType<typeof createMultiAgentRuntime>;
+  try {
+    process.env.OPENAI_BASE_URL = "https://fixture.invalid/openai/v1";
+    runtime = createMultiAgentRuntime({
+      database: {} as Database,
+      project: "synthetic-project",
+      key: "synthetic",
+      toolsFor: async (_, task) => {
+        catalogRoles.push(task.role);
+        return task.role === "visual" && granted
+          ? [tool("computer_navigate")]
+          : [];
+      },
+    });
+  } finally {
+    if (previousBase === undefined) delete process.env.OPENAI_BASE_URL;
+    else process.env.OPENAI_BASE_URL = previousBase;
+  }
   runtime.store.byRequestKey = async (_, key) => rows.get(key);
   runtime.store.create = async (scope, key, source, plan) => {
     const row = newWorkflow(scope, source, plan);
@@ -85,17 +95,49 @@ test("the chat workflow routes a legacy browser assignment and reuses its identi
   const original = { objective: "Observe title", tasks: [task("operator")] };
   const first = JSON.parse(await launch.execute(original));
   expect(first.tasks[0].role).toBe("visual");
-  expect(first.tasks[0].model).toBe("gpt-6.1-terra");
+  expect(first.tasks[0].model).toBe(gemini4Enabled ? "gemini-4-neon" : "gpt-6.1-terra");
   expect([...rows.values()][0]?.tasks[0]?.requiredTools).toEqual([
     "computer_navigate",
   ]);
   granted = false;
   expect(JSON.parse(await launch.execute(original)).id).toBe(first.id);
   expect(catalogRoles).toEqual(["visual"]);
-  await expect(
-    launch.execute({ ...original, objective: "A new check" }),
-  ).rejects.toThrow("computer_navigate");
+  const blocked = JSON.parse(await launch.execute({ ...original, objective: "A new check" }));
+  expect(blocked).toMatchObject({
+    status: "not_delegated", role: "visual", missingTools: ["computer_navigate"],
+  });
   expect(rows.size).toBe(1);
+});
+
+test("the requested Guion assignment is retained until consent, even if the planner prefers Visual", () => {
+  const objective = "Asigna a Guion la inspección de la página abierta en el navegador";
+  const routed = routeDelegation({objective, tasks:[task("visual")]}, objective);
+  expect(routed.tasks[0]?.role).toBe("guionista");
+  expect(routed.tasks[0]?.requiredTools).toEqual(["computer_snapshot"]);
+});
+
+test("an authorized visual inspection reuses its observation after restart or evaluator correction", async () => {
+  const t = task("visual", { requiredTools:["computer_snapshot"] });
+  const current = newWorkflow(scope, "request", {objective:t.objective, tasks:[t]}, "call", t.id).tasks[0]!;
+  let inspected = 0;
+  const run = createAgentRunner({ ...scope,
+    tools: async () => [{ ...tool("computer_snapshot"), execute: async () => {
+      inspected++; return JSON.stringify({ok:true, title:"Página de prueba", url:"about:blank", snapshotId:7, elements:[]});
+    }}],
+    call: async (_model,_effort,body) => {
+      expect(body.tools ?? []).toHaveLength(0);
+      return {status:"completed", output:[{type:"message", content:[{type:"output_text",
+        text:JSON.stringify({text:"Página de prueba", evidence:["Observación 7"],artifacts:[]})}]}]};
+    },
+    research: async () => { throw new Error("unexpected research"); }
+  });
+  const input = {task:current,dependencies:[],signal:new AbortController().signal,
+    checkpoint: async (state: NonNullable<typeof current.checkpoint>) => { current.checkpoint = structuredClone(state); }};
+  await run(input);
+  delete current.checkpoint!.final;
+  await run(input);
+  expect(inspected).toBe(1);
+  expect(current.checkpoint?.calls).toHaveLength(1);
 });
 
 test("a multi-step legacy browser request has one identifiable visual retrieval step", () => {
@@ -335,4 +377,70 @@ test("a revoked pending specialist capability pauses before model use; recorded 
   expect(checkAcceptance(state, outcome)?.accepted).toBe(true);
   expect((await run(input)).text).toBe("Recovered evidence");
   expect(modelCalls).toBe(1);
+});
+
+test("a bare operation binds to the Animator's one visible grant for execution and receipt checks", async () => {
+  const video = "mcp__higgsfield__generate_video";
+  const plan = routeDelegation({
+    objective: "Animate a clip",
+    tasks: [task("animador", {
+      requiredTools: ["generate_video", "higgsfield/generate_video"],
+      acceptance: [],
+      checks: [{ kind: "observed_id", tool: "generate_video", field: "jobId", expected: "job-1" }],
+    })],
+  }, "");
+  const bound = await checkDelegationCapabilities(plan, async ({ role }) => {
+    expect(role).toBe("animador");
+    return [tool(video), tool("mcp__other__generate_video", true)];
+  }, false);
+  const state = newWorkflow(scope, "request", bound).tasks[0]!;
+  expect(state.requiredTools).toEqual([video]);
+  expect(state.checks?.[0]).toMatchObject({ tool: video });
+  const changedCatalog = [tool("mcp__other__generate_video")];
+  expect(missingRequiredTools(state, changedCatalog)).toEqual([video]);
+  state.checkpoint = { steps: 1, input: [], calls: [
+    { id: "one", name: video, args: {}, state: "completed", result: '{"jobId":"job-1"}' },
+  ] };
+  expect(missingRequiredTools(state, changedCatalog)).toEqual([]);
+  expect(checkAcceptance(state, { text: "Generated", evidence: [], artifacts: [] })?.accepted).toBe(true);
+});
+
+test("ambiguous, hidden and explicitly unavailable operations stay blocked in their own role", async () => {
+  const video = "mcp__higgsfield__generate_video";
+  const other = "mcp__other__generate_video";
+  const check = (name: string, tools: HeadlessTool[]) => checkDelegationCapabilities(
+    routeDelegation({ objective: "Animate", tasks: [task("animador", { requiredTools: [name] })] }, ""),
+    async () => tools, false);
+  await expect(check("generate_video", [tool(video), tool(other)])).rejects.toMatchObject({
+    ambiguousTools: ["generate_video"], missingTools: ["generate_video"],
+  });
+  await expect(check("generate_video", [tool(video, true)])).rejects.toMatchObject({
+    ambiguousTools: [], missingTools: ["generate_video"],
+  });
+  await expect(check("higgsfield/generate_video", [tool(other)])).rejects.toMatchObject({
+    missingTools: [video],
+  });
+  await expect(check("host-access/read_file", [tool("mcp__other__host_read_file")])).rejects.toMatchObject({
+    missingTools: ["host_read_file"],
+  });
+});
+
+test("browser tab counting cannot be downgraded to a window count by the planner", async () => {
+  const request = "Cuenta las pestañas abiertas del navegador.";
+  const plan = routeDelegation({ objective: request, tasks: [task("visual", { objective: "Listar ventanas" })] }, request);
+  expect(plan.tasks[0].requiredTools).toContain("computer_tabs");
+  await expect(checkDelegationCapabilities(plan, async () => [], false)).rejects.toThrow("computer_tabs");
+  expect(routeDelegation({ objective: "Excel", tasks: [task("visual")] }, "Cuenta las pestañas de Excel.").tasks[0].requiredTools ?? []).not.toContain("computer_tabs");
+});
+
+test("read-only modeling advice requires a real connector receipt before independent review", () => {
+  const question = "En solo lectura, comprueba el conector 3D y recomienda una primitiva.";
+  const assignment = routeDelegation({ objective: question, tasks: [task("modelador", { objective: question })] }, question).tasks[0];
+  const current = { ...assignment, attempt: 1, status: "reviewing" as const };
+  const result = { text: "Recomiendo una esfera UV por sus paralelos y meridianos.", evidence: [], artifacts: [] };
+  expect(current.requiredTools).toContain("mcp__blender-local__status");
+  expect(checkAcceptance(current, result)?.accepted).toBe(false);
+  expect(checkAcceptance({ ...current, checkpoint: { steps: 1, input: [], calls: [
+    { id: "one", name: "mcp__blender-local__status", args: {}, state: "completed", result: '{"blenderAvailable":true}' },
+  ] } }, result)).toBeUndefined();
 });

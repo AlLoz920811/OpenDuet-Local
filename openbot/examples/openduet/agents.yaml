@@ -122,6 +122,7 @@ agents:
     # The same two authoring skills OpenBot's general assistant holds: making another Bot, and
     # turning an interview into a saved skill, both from inside a conversation.
     skills:
+      - memoria-del-proyecto
       - ruta-con-trafico
       - google-maps
       - medioambiente-google

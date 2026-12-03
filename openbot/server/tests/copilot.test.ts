@@ -19,6 +19,7 @@ import {
   createRequestAgents,
   type LoadInstructions,
   registeredAgentFromRow,
+  requestedCoordination,
   resolveRuntimeAgents,
   runtimeModelForEnvironment,
   standingRoleMessage,
@@ -27,6 +28,11 @@ import { grantedToolGuidance } from "../src/plugins/tools";
 import { loadTenantPackage } from "../src/tenant-package";
 import { UNTRUSTED_GUIDANCE } from "../src/untrusted-content";
 import { testEnvironment } from "./support/environment";
+
+test("an explicit saved workflow resume reaches the orchestrator continuation tools", () => {
+  expect(requestedCoordination("Reanuda el flujo con resume_multi_agent_workflow")).toBe("resume_multi_agent_workflow");
+  expect(requestedCoordination("¿Cómo funciona resume_multi_agent_workflow?")).toBeUndefined();
+});
 
 /**
  * The Bot under test, or a failure that says it was never built.
@@ -50,6 +56,24 @@ function built(
   const agent = agents[id];
   if (!agent) throw new Error(`buildAgents returned no "${id}" to run`);
   return agent;
+}
+
+// Built-in agents can construct their model and context per turn. Probe the actual
+// dispatch through a runtime clone; neither a remote agent nor an inert wrapper passes.
+async function expectBuiltInRun(agents: Record<string, AbstractAgent>) {
+  const engine = spyOn(BuiltInAgent.prototype, "run").mockImplementation(() => EMPTY);
+  try {
+    const agent = built(agents, "general-assistant").clone();
+    agent.setMessages([userMessage("Prueba de agente registrado")]);
+    await agent.runAgent({ runId: "builtin-probe" });
+    expect(engine).toHaveBeenCalledTimes(1);
+    expect(engine.mock.calls[0]?.[0]).toMatchObject({
+      runId: "builtin-probe",
+      messages: [userMessage("Prueba de agente registrado")],
+    });
+  } finally {
+    engine.mockRestore();
+  }
 }
 
 // Every agent row now joins its profile, so the row a coworker is built from always names it.
@@ -478,7 +502,7 @@ describe("registered Copilot agents", () => {
       "openai-secret",
     );
 
-    expect(agents["general-assistant"]).toBeInstanceOf(BuiltInAgent);
+    await expectBuiltInRun(agents);
     expectWrappedHttpTransport(agents.risk);
   });
 
@@ -995,7 +1019,7 @@ describe("connected-vendor lookup diagnostics", () => {
       undefined,
       loadVendors,
     );
-    expect(agents["general-assistant"]).toBeInstanceOf(BuiltInAgent);
+    await expectBuiltInRun(agents);
     const remote = agents.risk;
     if (!remote) throw new Error("Fixture remote agent was not built.");
     await remote.clone().runAgent();

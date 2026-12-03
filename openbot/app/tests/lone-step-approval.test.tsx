@@ -140,10 +140,10 @@ function draw() {
 test("a gated call alone in its turn draws its approval card under its own line", async () => {
   approvals = [waitingSend("toolu_send")];
   const view = draw();
-  expect(await view.findByRole("button", { name: "Allow once" })).toBeTruthy();
-  expect(view.getByRole("button", { name: "Refuse" })).toBeTruthy();
+  expect(await view.findByRole("button", { name: "Permitir una vez" })).toBeTruthy();
+  expect(view.getByRole("button", { name: "Rechazar" })).toBeTruthy();
   // Held on its card, the line waits for the person rather than claiming to send.
-  expect(view.getByText("Waiting for your OK to send your email")).toBeTruthy();
+  expect(view.getByText(/Espero tu aprobación para usar/)).toBeTruthy();
 });
 
 test("a request for some other call draws nothing under this one", async () => {
@@ -151,15 +151,15 @@ test("a request for some other call draws nothing under this one", async () => {
   const view = draw();
   await waitFor(() => expect(asked).toBeGreaterThan(0));
   await settleReactWork();
-  expect(view.getByText("Sending your email")).toBeTruthy();
-  expect(view.queryByRole("button", { name: "Allow once" })).toBeNull();
+  expect(view.getByText(/Aún no puedo confirmar el resultado/)).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Permitir una vez" })).toBeNull();
 });
 
 test("an accepted inline refusal stays decided when the inbox refresh fails", async () => {
   approvals = [waitingSend("toolu_send")];
   const view = draw();
   const key = approvalInboxOptions().queryKey;
-  fireEvent.click(await view.findByRole("button", { name: "Refuse" }));
+  fireEvent.click(await view.findByRole("button", { name: "Rechazar" }));
   await waitFor(() =>
     expect(view.client.getQueryState(key)?.status).toBe("error"),
   );
@@ -172,12 +172,12 @@ test("an accepted inline refusal stays decided when the inbox refresh fails", as
   ]);
   await waitFor(() =>
     expect(
-      view.queryAllByRole("region", { name: "Waiting for your approval" })
+      view.queryAllByRole("region", { name: "Esperando su aprobación" })
         .length,
     ).toBe(0),
   );
-  expect(view.queryByRole("button", { name: "Allow once" })).toBeNull();
-  expect(view.queryByRole("button", { name: "Refuse" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Permitir una vez" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Rechazar" })).toBeNull();
   expect(
     view.client.getQueryData(approvalInboxOptions().queryKey)?.requests[0],
   ).toMatchObject({
@@ -188,7 +188,7 @@ test("an accepted inline refusal stays decided when the inbox refresh fails", as
   });
 });
 
-test("a send the person declined is never named as sent", async () => {
+test("a declined tool uses the invocation status without a separate widget", async () => {
   approvals = [];
   const declined: Message[] = [
     ...turn,
@@ -210,6 +210,7 @@ test("a send the person declined is never named as sent", async () => {
       </QueryClientProvider>
     </CopilotKitContext.Provider>,
   );
-  expect(await view.findByText("You declined: Send your email")).toBeTruthy();
+  expect(await view.findByText(/Tuve un problema al usar/)).toBeTruthy();
+  expect(view.container.querySelector(".tool-line")).toBeNull();
   expect(view.queryByText(/Sent your email/)).toBeNull();
 });

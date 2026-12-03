@@ -124,9 +124,24 @@ export function saidItWentAhead(result: unknown, marker: string): boolean {
  * refusal and execution failure has already been made. A refusal has its own marker and must not
  * be collapsed into this state.
  */
-export function toolResultFailed(result: string | undefined): boolean {
+export function toolResultFailed(result: string | undefined, toolName = ""): boolean {
   if (result === undefined) return false;
   const answer = asText(result);
+  if (toolName.startsWith("computer_")) {
+    if (answer.startsWith("Error:")) return true;
+    if (answer.trimStart().startsWith("{")) {
+      try {
+        const outcome = JSON.parse(answer);
+        if (outcome.ok === false || outcome.refused === true || outcome.timedOut === true)
+          return true;
+        if (toolName === "computer_run_command" &&
+            typeof outcome.exitCode === "number" && outcome.exitCode !== 0)
+          return true;
+      } catch {
+        // Some older receipts carry plain text instead of a structured outcome.
+      }
+    }
+  }
   return (
     // Protocol text is independent from the UI locale; retain both historical forms.
     answer.startsWith("The vendor reported an error:") ||

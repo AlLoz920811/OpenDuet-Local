@@ -11,6 +11,7 @@ import {
 import { validateFailedTaskRetry } from "../src/openduet/multiagent/engine";
 import {
   motionGenerationRef,
+  motionCreativeOperations,
   motionHiggsfieldReadOperations,
   motionRoles,
   specialistStepBudget,
@@ -24,6 +25,7 @@ import { createMultiAgentRuntime } from "../src/openduet/multiagent/runtime";
 import { newWorkflow } from "../src/openduet/multiagent/store";
 import { toolNameFor } from "../src/plugins/plugin-store/model";
 import { vendorAnswer } from "../src/plugins/tools";
+import { higgsfieldSpecialistRefs, isHiggsfieldCreativeQuote, higgsfieldCreativeQuestion } from "../src/plugins/higgsfield-creative";
 import receipts from "./fixtures/higgsfield-generation-receipts.json";
 
 const scope = { ownerId: "motion-media-test", botId: "motion-media-test" };
@@ -77,13 +79,12 @@ test("Higgsfield grants expose only the assigned media type and exact reviewed r
     for (const operation of motionHiggsfieldReadOperations) {
       const ref = `higgsfield/${operation}`;
       expect(roleAllowsTool(role, toolNameFor(ref), true, ref)).toBe(
-        role === "artista" || role === "animador",
+        ["artista", "animador", "modelador", "tecnico_render", "auditor"].includes(role),
       );
     }
     for (const [operation, expectedRole] of [
       ["generate_image", "artista"],
       ["generate_video", "animador"],
-      ["media_import_url", "animador"],
     ]) {
       const ref = `higgsfield/${operation}`;
       expect(roleAllowsTool(role, toolNameFor(ref), false, ref)).toBe(
@@ -91,12 +92,14 @@ test("Higgsfield grants expose only the assigned media type and exact reviewed r
       );
       expect(roleAllowsTool(role, "forged", false, ref)).toBe(false);
     }
+    for (const operation of ["media_import_url", "media_upload", "media_confirm"]) {
+      const ref = "higgsfield/" + operation;
+      expect(roleAllowsTool(role, toolNameFor(ref), false, ref)).toBe(
+        ["artista", "animador", "modelador", "tecnico_render", "auditor"].includes(role),
+      );
+    }
     for (const operation of [
       "sandbox_exec",
-      "generate_audio",
-      "generate_3d",
-      "generate_image_batch",
-      "generate_video_batch",
       "publish_project",
       "delete_project",
       "workspace_select",
@@ -122,6 +125,26 @@ test("Higgsfield grants expose only the assigned media type and exact reviewed r
       ),
     ).toBe(false);
   }
+});
+
+test("the 24 additional connector operations each belong to exactly one specialist", () => {
+  expect(higgsfieldSpecialistRefs).toHaveLength(24);
+  for (const ref of higgsfieldSpecialistRefs) {
+    const permitted = motionRoles.filter((role) => roleAllowsTool(role, toolNameFor(ref), false, ref));
+    expect(permitted).toHaveLength(1);
+    const [role] = permitted;
+    expect(motionCreativeOperations[role! as keyof typeof motionCreativeOperations]).toContain(ref.split("/")[1]!);
+    expect(roleAllowsTool(role!, "forged", false, ref)).toBe(false);
+  }
+});
+
+test("only documented price probes are reads and the paid actions get a single-use question", () => {
+  expect(isHiggsfieldCreativeQuote("higgsfield/upscale_image", {params: '{"get_cost":true}'})).toBe(true);
+  expect(isHiggsfieldCreativeQuote("higgsfield/upscale_image", {params: '{"get_cost":"true"}'})).toBe(false);
+  expect(isHiggsfieldCreativeQuote("higgsfield/upscale_video", {params: {get_cost:true}})).toBe(false);
+  expect(isHiggsfieldCreativeQuote("higgsfield/generate_image_batch", {params: {get_cost:true}})).toBe(false);
+  expect(higgsfieldCreativeQuestion("higgsfield/upscale_video")).toContain("una sola vez");
+  expect(higgsfieldCreativeQuestion("higgsfield/list_projects")).toBeUndefined();
 });
 
 test("media capability diagnostics require the role-specific generation grant and honor revocation", async () => {
@@ -172,7 +195,7 @@ test("media capability diagnostics require the role-specific generation grant an
     expect(
       changed
         .find((p) => p.role === "auditor")!
-        .tools.some((t) => t.ref?.startsWith("higgsfield/")),
+        .tools.some((t) => t.ref === "higgsfield/generate_video" || t.ref === "higgsfield/generate_image"),
     ).toBe(false);
   } finally {
     if (oldBase === undefined) delete process.env.OPENAI_BASE_URL;
@@ -246,6 +269,7 @@ test("Motion budgets cover implementation and verification without increasing un
     director: 10,
     guionista: 8,
     artista: 24,
+    tecnico_render: 8,
     modelador: 8,
     animador: 64,
     optimizador: 16,

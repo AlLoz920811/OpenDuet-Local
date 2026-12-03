@@ -32,6 +32,7 @@ export type ApprovalRequest = {
   status: string;
   createdAt: string;
   action: {
+    requesterRole?: string;
     botId: string;
     toolRef: string;
     effect: string;

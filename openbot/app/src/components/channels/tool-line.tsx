@@ -1,6 +1,10 @@
-import type { ReactNode } from "react";
-import { DuetIcon, type DuetIconName } from "@/components/duet/icons";
+import { createContext, type ReactNode, useContext } from "react";
+import { agentColorStyle } from "@/components/agents/agent-role-label";
+import { DuetIcon } from "@/components/duet/icons";
+import { useConversation } from "@/lib/copilot/conversation";
 import { cn } from "@/lib/utils";
+
+export const HideToolReceipt = createContext(false);
 
 /**
  * One line for one thing a Bot did.
@@ -17,6 +21,7 @@ export function ToolLine({
   label,
   detail,
   running,
+  waiting,
   refused,
   failed,
   declined,
@@ -29,6 +34,8 @@ export function ToolLine({
   /** What it was done to. Muted, and truncated rather than wrapped. */
   detail?: string;
   running?: boolean;
+  /** The action is awaiting input or ended without a confirmed result. */
+  waiting?: boolean;
   /** A policy or a boundary said no. Final: nothing the Bot does differently will help. */
   refused?: boolean;
   /** It was permitted and did not work. A different request might. */
@@ -38,62 +45,24 @@ export function ToolLine({
   /** Shown when the line is expanded. Without it the line is not expandable. */
   children?: ReactNode;
 }) {
-  const tone = refused
-    ? "text-duet-red"
-    : failed
-      ? "text-duet-amber"
-      : "text-duet-ink-2";
-  /*
-   * The film's topic label: a hairline hook, then a glyph saying how it went (a green check once
-   * done), then what was done. The group's own kinds come after the label, where they no longer
-   * compete with the outcome.
-   */
-  const glyph: DuetIconName =
-    refused || declined
-      ? "x"
-      : failed
-        ? "x"
-        : running
-          ? "clock"
-          : "checkCircle";
+  const actor = useConversation()?.authorRole ?? "orchestrator";
+  if (useContext(HideToolReceipt)) return null;
+
   const text = (
-    <span className="duet-face inline-flex min-w-0 max-w-full items-center gap-[7px]">
-      <svg
-        aria-hidden
-        className="mt-[9px] shrink-0 text-duet-ink-3"
-        height={14}
-        viewBox="0 0 14 14"
-        width={14}
-      >
-        <path
-          d="M1 13V7a6 6 0 0 1 6-6h6"
-          fill="none"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth={1.2}
-        />
-      </svg>
-      <span
-        className={cn(
-          "shrink-0",
-          refused || failed
-            ? tone
-            : running
-              ? "text-duet-ink-3"
-              : "text-duet-green",
-        )}
-      >
-        <DuetIcon name={glyph} size={16} stroke={2.2} />
+    <span className="chat-tool-line duet-face inline-flex min-w-0 max-w-full items-center gap-[7px] rounded-lg px-2 py-1 text-white"
+      data-tool-actor={actor} style={agentColorStyle(actor)}>
+      <span aria-hidden className="shrink-0">
+        <DuetIcon name="wrench" size={14} />
       </span>
       <span
         className={cn(
           "type-sub inline-flex min-w-0 items-baseline gap-1.5 font-medium",
-          tone,
           running && "tool-line-running",
+          waiting && "flex-wrap gap-y-0 py-1",
         )}
       >
         {/* Cut with an ellipsis rather than run past its row: a summary can be long. */}
-        <span className="min-w-0 truncate">
+        <span className={cn("min-w-0", waiting ? "break-words" : "truncate")}>
           {declined
             ? `Rechazó: ${label}`
             : refused
@@ -103,11 +72,18 @@ export function ToolLine({
                 : label}
         </span>
         {detail ? (
-          <span className="truncate font-medium opacity-70">{detail}</span>
+          <span
+            className={cn(
+              "min-w-0 font-medium",
+              waiting ? "break-words" : "truncate",
+            )}
+          >
+            {detail}
+          </span>
         ) : null}
       </span>
       {icon ? (
-        <span className="shrink-0 self-center text-duet-ink-3">{icon}</span>
+        <span className="shrink-0 self-center">{icon}</span>
       ) : null}
     </span>
   );
@@ -119,7 +95,7 @@ export function ToolLine({
       {/*
        * The summary IS the line. No marker of its own: the chevron after the label says it opens.
        */}
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
         {text}
         <span
           aria-hidden

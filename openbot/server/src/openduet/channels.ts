@@ -94,6 +94,8 @@ export type ChannelPatch = Partial<Omit<NewChannel, "botId">>;
 
 /** What the Bot is told about the conversation a run is in, when it is a dressed channel. */
 export type RunChannel = {
+  workspaceFolder?: string;
+  workspaceOnly?: boolean;
   channelId: string;
   name: string;
   purpose: string | null;
@@ -429,6 +431,8 @@ export function createDuetChannelStore(deps: {
           channelId: channels.id,
           name: channels.name,
           description: channels.description,
+          workspaceFolder: channels.workspaceFolder,
+          dressed: sql<boolean>`${openduetChannels.channelId} is not null and ${NOT_A_TASK}`,
         })
         .from(intelligenceChannelMappings)
         .innerJoin(
@@ -438,7 +442,7 @@ export function createDuetChannelStore(deps: {
             isNull(channels.deletedAt),
           ),
         )
-        .innerJoin(
+        .leftJoin(
           openduetChannels,
           eq(openduetChannels.channelId, channels.id),
         )
@@ -446,15 +450,16 @@ export function createDuetChannelStore(deps: {
           and(
             eq(intelligenceChannelMappings.threadId, threadId),
             eq(intelligenceChannelMappings.userId, ownerUserId),
-            NOT_A_TASK,
           ),
         )
         .limit(1);
-      return row
+      return row && (row.dressed || row.workspaceFolder)
         ? {
             channelId: row.channelId,
             name: row.name,
-            purpose: purposeOf(row.description),
+            purpose: row.dressed ? purposeOf(row.description) : null,
+            ...(row.workspaceFolder ? { workspaceFolder: row.workspaceFolder } : {}),
+            ...(!row.dressed ? { workspaceOnly: true } : {}),
           }
         : null;
     },

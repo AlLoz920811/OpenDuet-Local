@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
+import { openDuetModels } from "../src/openduet/model-selection";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { ModelInputBudgetError } from "@openbot/shared/model-fetch";
 import { z } from "zod";
 import { ApprovalRefusedError } from "../src/approvals/types";
+import { WorkspaceNotFoundError } from "../src/computer/client";
+import { checkAcceptance } from "../src/openduet/multiagent/acceptance";
 import {
   agentModels,
+  gemini4Enabled,
   type Checkpoint,
   planSchema,
   publicWorkflow,
@@ -32,6 +36,7 @@ import type {
   CollectPendingEvidence,
   PendingResearchManifest,
 } from "../src/openduet/multiagent/pending-research-review";
+import { createProgrammingConsultant } from "../src/openduet/multiagent/programming-consultant";
 import {
   connectorForSpecialist,
   createAgentRunner,
@@ -46,6 +51,8 @@ import {
 import { workflowToolOutput } from "../src/openduet/multiagent/tool-output";
 import type { ResearchEvidence } from "../src/openduet/research-evidence";
 import { SpecialistFailure } from "../src/openduet/specialists";
+import { GEOSPATIAL_EVALUATION_UNAVAILABLE, GeospatialModelUnavailable } from "../src/openduet/orchestration-failover";
+import { workflowProgressResult } from "../src/openduet/multiagent/progress-result";
 
 test("provider throttling pauses a workflow while authentication errors remain terminal", async () => {
   const oldBase = process.env.OPENAI_BASE_URL;
@@ -627,6 +634,25 @@ test("saved reviews require a settled checkpoint, matching scope, eligible role 
   expect((await store.get(scope, run.id)).events).toHaveLength(1);
 });
 
+test("creative review requires the successful receipt for the operation assigned to that role", async () => {
+  const { store, run, engine } = await savedReviewFixture("modelador");
+  const toolName = "mcp__blender-local__create_scene";
+  await store.update(scope, run.id, doc => {
+    doc.tasks[0]!.requiredTools = [toolName];
+    const call = doc.tasks[0]!.checkpoint!.calls[0]!;
+    call.name = toolName;
+    call.result = JSON.stringify({ error: "unavailable" });
+  });
+  const review = () => engine.reevaluateSavedEvidence(scope, run.id, "source", accepted, savedReviewReason);
+  await expect(review()).rejects.toThrow("assigned Blender receipt");
+  await store.update(scope, run.id, doc => {
+    doc.tasks[0]!.checkpoint!.calls[0]!.result = JSON.stringify({ sceneId: crypto.randomUUID() });
+  });
+  const reviewed = await review();
+  expect(reviewed.tasks[0]!.status).toBe("completed");
+  expect(reviewed.tasks[0]!.checkpoint!.calls).toHaveLength(1);
+});
+
 test("another review version or changed receipt must not reuse an earlier rejection", async () => {
   const { store, run, engine } = await savedReviewFixture("operator");
   let calls = 0;
@@ -690,6 +716,32 @@ test("a failed review keeps the original rejection and is retryable from the sav
     priorEvidenceVerdict,
   );
   expect(recovered.tasks[0].checkpoint).toEqual(before.tasks[0].checkpoint);
+});
+
+test("file verification matches the workspace mount to the actual read receipt, retaining its full directory", () => {
+  const contract: Task = {
+    ...task("artifact", "operator"),
+    acceptance: [],
+    checks: [{ kind: "file_exists", path: "/workspace/team/clip.mp4" }],
+  };
+  const run = newWorkflow(scope, "check", { objective: "check", tasks: [contract] });
+  const result = { text: "", evidence: [], artifacts: [] };
+  function check(requested: string, returned: string, ok = true) {
+    return checkAcceptance({
+      ...run.tasks[0]!,
+      checkpoint: { steps: 1, input: [], calls: [{
+        name: "computer_read_file", id: "read", state: "completed", args: { path: requested },
+        result: JSON.stringify({ ok, path: returned, bytes: 2345, truncated: true }),
+      }] },
+    }, result)?.accepted;
+  }
+  expect(check("team/clip.mp4", "team/clip.mp4")).toBe(true);
+  for (const other of ["other/clip.mp4", "/workspace-other/team/clip.mp4", "/workspace/../team/clip.mp4",
+    "team/../team/clip.mp4", "team/Clip.mp4", "C:/team/clip.mp4"]) {
+    expect(check(other, other)).toBe(false);
+    expect(check("team/clip.mp4", other)).toBe(false);
+  }
+  expect(check("team/clip.mp4", "team/clip.mp4", false)).toBe(false);
 });
 
 test("checks use recorded IDs, file reads and JSON, before any semantic review", async () => {
@@ -803,12 +855,60 @@ test("DAG rejects duplicate ids, cycles, unknown dependencies and private predec
     expect(planSchema.safeParse({ objective: "x", tasks }).success).toBe(false);
 });
 test("model routing preserves all agreed roles and reasoning settings", () => {
-  expect(agentModels.architect.model).toBe("gpt-6-astra");
-  expect(agentModels.visual.model).toBe("gpt-6.1-terra");
-  expect(agentModels.memory.model).toBe("gpt-6-luna");
+  expect(agentModels.architect.model).toBe(gemini4Enabled ? "gemini-4-carbon" : openDuetModels.astra);
+  expect(agentModels.visual.model).toBe(gemini4Enabled ? "gemini-4-neon" : "gpt-6.1-terra");
+  expect(agentModels.memory.model).toBe(gemini4Enabled ? "gemini-4-hydrogen" : "gpt-6-luna");
   expect(agentModels.researcher.model).toBe("gemini-4-argon");
   expect(agentModels.developer.effort).toBe("high");
   expect(agentModels.orchestrator.effort).toBe("medium");
+});
+
+test("retrying an interrupted evaluation reuses the scene and does not repeat the specialist", async () => {
+  const { engine, run } = await setup([task("stage", "modelador")]);
+  let creations = 0;
+  const runner: Runner = async ({ checkpoint }) => {
+    creations++;
+    await checkpoint({ input: [], steps: 1, final: JSON.stringify(outcome), calls: [
+      { id: "scene", name: "create_scene", args: {}, state: "completed", result: "saved" },
+    ] });
+    return outcome;
+  };
+  const failed = await engine.execute(scope, run.id, runner, async () => {
+    throw new Error("Vertex model response was incomplete (MAX_TOKENS).");
+  });
+  expect(failed.status).toBe("failed");
+  const recovered = await engine.execute(scope, run.id, runner, accepted, undefined, ["stage"]);
+  expect(recovered.status).toBe("completed");
+  expect(creations).toBe(1);
+  expect(recovered.tasks[0]!.checkpoint).toEqual(failed.tasks[0]!.checkpoint);
+});
+
+test("retrying a geospatial evaluator outage uses the saved specialist outcome", async () => {
+  const { engine, run } = await setup([task("route", "geospatial")]);
+  let executions = 0;
+  const runner: Runner = async ({ checkpoint }) => {
+    executions++;
+    await checkpoint({ input: [], steps: 1, final: JSON.stringify(outcome), calls: [
+      { id: "route", name: "compute_route_with_traffic", args: {}, state: "completed", result: "saved" },
+    ] });
+    return outcome;
+  };
+  const failed = await engine.execute(scope, run.id, runner, async () => {
+    throw new GeospatialModelUnavailable("evaluator");
+  });
+  expect(failed.status).toBe("failed");
+  expect(failed.tasks[0]?.outcome).toEqual(outcome);
+  expect(workflowProgressResult(failed).delivery).toEqual({
+    phase: "failed", text: GEOSPATIAL_EVALUATION_UNAVAILABLE,
+  });
+  const recovered = await engine.execute(scope, run.id, runner, async (submitted, saved) => {
+    expect(submitted.id).toBe("route");
+    expect(saved).toEqual(outcome);
+    return { accepted: true, feedback: "Confirmed", model: "gpt-6.2-astra" };
+  }, undefined, ["route"]);
+  expect(recovered.status).toBe("completed");
+  expect(recovered.tasks[0]?.verdict?.model).toBe("gpt-6.2-astra");
+  expect(executions).toBe(1);
 });
 
 test("explicit failed-task retry preserves five completed tasks and the same workflow history", async () => {
@@ -870,6 +970,49 @@ test("explicit failed-task retry preserves five completed tasks and the same wor
   expect((await store.get(scope, run.id)).status).toBe("completed");
 });
 
+test("a missing workspace folder is a settled read and the specialist can use the canonical path", async () => {
+  const { run, engine } = await setup([task("locate", "operator")]);
+  const paths: unknown[] = [];
+  const runner = createAgentRunner({
+    ...scope,
+    research: async () => ({ text: "unused" }),
+    tools: async () => [{
+      definition: {
+        name: "computer_list_files",
+        description: "Synthetic directory lookup",
+        parameters: { type: "object" },
+      },
+      execute: async ({ path }) => {
+        paths.push(path);
+        if (path === "PROJECTS/Influencer")
+          throw new WorkspaceNotFoundError("Provider message");
+        return { ok: true, path };
+      },
+    }],
+    call: async (_model, _effort, body) => {
+      const input = body.input as Record<string, unknown>[];
+      if (paths.length === 2) return response(JSON.stringify(outcome));
+      if (paths.length === 1) {
+        expect(JSON.parse(String(input.find(item => item.call_id === "missing" &&
+          item.type === "function_call_output")?.output))).toMatchObject({ ok: false, code: "not_found" });
+      }
+      return {
+        status: "completed",
+        output: [{
+          type: "function_call",
+          call_id: paths.length === 0 ? "missing" : "canonical",
+          name: "computer_list_files",
+          arguments: JSON.stringify({ path: paths.length === 0 ? "PROJECTS/Influencer" : "Influencer" }),
+        }],
+      };
+    },
+  });
+  const result = await engine.execute(scope, run.id, runner, accepted);
+  expect(result.status).toBe("completed");
+  expect(paths).toEqual(["PROJECTS/Influencer", "Influencer"]);
+  expect(result.tasks[0]?.checkpoint?.calls.map(call => call.state)).toEqual(["completed", "completed"]);
+});
+
 test("explicit provider retry reuses completed tool observations without replaying the tool", async () => {
   const { run, engine } = await setup([task("partial", "developer")]);
   let calls = 0,
@@ -923,6 +1066,51 @@ test("explicit provider retry reuses completed tool observations without replayi
   expect(recovered.status).toBe("completed");
   expect(reads).toBe(1);
   expect(calls).toBe(3);
+});
+
+test("Guion finishes an old eight-step checkpoint with no more model-directed reads", async () => {
+  const { store, run, engine } = await setup([
+    task("research", "researcher"),
+    task("script", "guionista", ["research"]),
+  ]);
+  const researchOutcome = { ...outcome, text: "Previously accepted original research" };
+  await store.update(scope, run.id, (doc) => {
+    doc.status = "failed";
+    Object.assign(doc.tasks[0]!, { status: "completed", outcome: researchOutcome });
+    Object.assign(doc.tasks[1]!, {
+      status: "failed",
+      checkpoint: {
+        steps: 8,
+        input: [
+          { role: "user", content: researchOutcome.text },
+          { type: "function_call", name: "computer_read_file", call_id: "last-read", arguments: "{}" },
+        ],
+        calls: [{ id: "last-read", name: "computer_read_file", args: {}, state: "pending" }],
+      } satisfies Checkpoint,
+    });
+  });
+  const reads: string[] = [];
+  const runner = createAgentRunner({
+    ...scope,
+    research: async () => { throw new Error("Do not repeat the research"); },
+    tools: async () => [{
+      definition: { name: "computer_read_file", description: "Read", parameters: { type: "object" } },
+      execute: async () => { reads.push("last-read"); return "Saved reference for the script"; },
+    }],
+    call: async (_model, _effort, body) => {
+      expect(body.tools).toEqual([]);
+      expect(body.instructions).toContain("final writing step");
+      expect(JSON.stringify(body.input)).toContain(researchOutcome.text);
+      expect(JSON.stringify(body.input)).toContain("Saved reference for the script");
+      return response(JSON.stringify(outcome));
+    },
+  });
+  const result = await engine.execute(scope, run.id, runner, accepted, undefined, ["script"]);
+  expect(result.status).toBe("completed");
+  expect(result.tasks[0]?.outcome).toEqual(researchOutcome);
+  expect(result.tasks[1]?.checkpoint?.steps).toBe(9);
+  expect(result.tasks[1]?.checkpoint?.calls.map(call => call.state)).toEqual(["completed"]);
+  expect(reads).toEqual(["last-read"]);
 });
 
 test("input admission failure remains terminal with a repair reason and intact observations", async () => {
@@ -1011,6 +1199,65 @@ test("failed-task retry refuses cancellation, foreign IDs, completed results and
     expect(() => validateFailedTaskRetry(candidate, ["failed"])).toThrow();
   }
 });
+test("QA receives Testing's recorded exit and output after Testing is accepted", async () => {
+  const { run, engine } = await setup([
+    task("run-tests", "testing"),
+    task("review-tests", "software_qa", ["run-tests"]),
+  ]);
+  expect(agentModels.testing).toEqual({ model: "gemini-4-neon", effort: "high" });
+  expect(agentModels.software_qa).toEqual({ model: "gemini-4-neon", effort: "medium" });
+  expect(roleAllowsTool("testing", "computer_run_command")).toBe(true);
+  expect(roleAllowsTool("software_qa", "computer_run_command")).toBe(false);
+  const receipt = {
+    callId: "actual-command",
+    state: "completed",
+    exitCode: 1,
+    timedOut: false,
+    truncated: false,
+    stdout: { text: "1 passed, 1 failed", truncated: false },
+    stderr: { text: "AssertionError on empty input", truncated: false },
+  };
+  let tested = false;
+  let reviewed = false;
+  const result = await engine.execute(
+    scope,
+    run.id,
+    async ({ task, dependencies, checkpoint }) => {
+      if (task.role === "testing") {
+        await checkpoint({
+          input: [],
+          steps: 1,
+          calls: [{
+            id: receipt.callId,
+            name: "computer_run_command",
+            args: {},
+            state: "completed",
+            result: JSON.stringify({
+              exitCode: receipt.exitCode,
+              stdout: receipt.stdout.text,
+              stderr: receipt.stderr.text,
+              timedOut: false,
+              truncated: false,
+            }),
+          }],
+        });
+        return { ...outcome, text: "One test failed" };
+      }
+      expect(tested).toBe(true);
+      expect(dependencies[0]?.testingExecution?.receipts).toEqual([receipt]);
+      reviewed = true;
+      return { ...outcome, text: "Block release pending the empty input fix" };
+    },
+    async (task, _result, _signal, context) => {
+      if (task.role === "testing") tested = true;
+      else expect(context?.completedDependencies[0]?.testingExecution?.receipts).toEqual([receipt]);
+      return accepted();
+    },
+  );
+  expect(reviewed).toBe(true);
+  expect(result.status).toBe("completed");
+});
+
 test("independent tasks run concurrently, dependents receive accepted results only", async () => {
   const { store, run, engine } = await setup([
     task("a"),
@@ -1068,11 +1315,13 @@ test("shared computer serializes independent computer tasks", async () => {
   await engine.execute(
     scope,
     run.id,
-    async () => {
-      active++;
-      max = Math.max(max, active);
-      await delay(5);
-      active--;
+    async ({ withComputer }) => {
+      await withComputer!(false, async () => {
+        active++;
+        max = Math.max(max, active);
+        await delay(5);
+        active--;
+      });
       return outcome;
     },
     accepted,
@@ -1089,9 +1338,11 @@ test("independent work can finish while another workflow owns the computer", asy
   const result = await engine.execute(
     scope,
     run.id,
-    async ({ task }) => {
-      order.push(task.id);
-      if (task.id === "text") await store.releaseComputer(scope, "external");
+    async ({ task, withComputer }) => {
+      if (task.id === "text") {
+        order.push(task.id);
+        await store.releaseComputer(scope, "external");
+      } else await withComputer!(true, async () => { order.push(task.id); });
       return outcome;
     },
     accepted,
@@ -1108,11 +1359,13 @@ test("shared computer also serializes two workflows", async () => {
   });
   let active = 0,
     max = 0;
-  const runner = async () => {
-    active++;
-    max = Math.max(max, active);
-    await delay(10);
-    active--;
+  const runner: Runner = async ({ withComputer }) => {
+    await withComputer!(true, async () => {
+      active++;
+      max = Math.max(max, active);
+      await delay(10);
+      active--;
+    });
     return outcome;
   };
   await Promise.all([
@@ -1121,6 +1374,36 @@ test("shared computer also serializes two workflows", async () => {
   ]);
   expect(max).toBe(1);
 });
+test("a focused sequence keeps its window but releases it before the evaluator reads evidence", async () => {
+  const { store, run, engine } = await setup([task("screen", "visual")]);
+  const order: string[] = [];
+  const result = await engine.execute(scope, run.id, async ({ withComputer }) => {
+    await withComputer!(true, async () => { order.push("focus"); });
+    expect(await store.acquireComputer(scope, "other")).toBe(false);
+    await withComputer!(true, async () => { order.push("input"); });
+    return outcome;
+  }, async () => {
+    expect(await store.acquireComputer(scope, "other")).toBe(true);
+    await store.releaseComputer(scope, "other");
+    order.push("review");
+    return accepted();
+  });
+  expect(order).toEqual(["focus", "input", "review"]);
+  expect(result.status).toBe("completed");
+});
+
+test("an isolated desktop operation releases its lease while its specialist still reasons", async () => {
+  const { store, run, engine } = await setup([task("model", "modelador")]);
+  await engine.execute(scope, run.id, async ({ withComputer }) => {
+    await withComputer!(false, async () => {
+      expect(await store.acquireComputer(scope, "independent")).toBe(false);
+    });
+    expect(await store.acquireComputer(scope, "independent")).toBe(true);
+    await store.releaseComputer(scope, "independent");
+    return outcome;
+  }, accepted);
+});
+
 test("duplicate requests and concurrent dispatch never repeat completed work", async () => {
   const { store, run, engine } = await setup([task("a")]);
   let calls = 0;
@@ -1297,6 +1580,152 @@ for (const role of roles) {
     expect(reviews).toBe(2);
   });
 }
+
+const recommendation = {
+  canProceed: true,
+  hypothesis: "The fixture does not cover both requests.",
+  nextStep: "Exercise the two requests with a shared fixture.",
+  verification: "Run the existing concurrency assertion.",
+};
+
+test("a rejected programming correction gets one Foundry consultation and an independently evaluated final attempt", async () => {
+  const { run, store } = await setup([task("code", "developer")]);
+  const oldBase = process.env.OPENAI_BASE_URL;
+  process.env.OPENAI_BASE_URL = "https://programming-consultant.example.test/openai/v1";
+  let requests = 0;
+  let reviews = 0;
+  try {
+    const request = (async (url, init) => {
+      requests++;
+      expect(reviews).toBe(2);
+      expect((await store.get(scope, run.id)).tasks[0]?.consultation?.status).toBe("requested");
+      expect(String(url)).toBe("https://programming-consultant.example.test/openai/v1/responses");
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe("gpt-6.2-astra");
+      expect(body.store).toBe(false);
+      expect(body.tools).toBeUndefined();
+      expect(JSON.parse(body.input)).toMatchObject({
+        previousRejection: "Review 1",
+        correctionRejection: "Review 2",
+        commandOutcomes: [{ exitCode: 1, timedOut: false }],
+      });
+      expect(body.input).not.toContain("private command argument");
+      expect(body.input).not.toContain("raw test output");
+      return Response.json(response(JSON.stringify(recommendation)));
+    }) as typeof fetch;
+    const engine = createWorkflowEngine(store, createProgrammingConsultant("synthetic", request));
+    const runner: Runner = async ({ task: current, checkpoint }) => {
+      if (current.attempt === 3) {
+        const message = JSON.parse(String(current.checkpoint?.input.at(-1)?.content));
+        expect(message.consultantRecommendation).toEqual(recommendation);
+        expect(current.checkpoint?.calls[0]?.id).toBe("test-observation");
+      }
+      await checkpoint({
+        input: current.checkpoint?.input ?? [{ role: "user", content: "Original task" }],
+        calls: [{
+          id: "test-observation",
+          name: "computer_run_command",
+          args: { command: "private command argument" },
+          state: "completed",
+          result: '{"exitCode":1,"stdout":"raw test output"}',
+        }],
+        steps: 1,
+        final: JSON.stringify(outcome),
+      });
+      return outcome;
+    };
+    const result = await engine.execute(scope, run.id, runner, async () => {
+      reviews++;
+      return { accepted: reviews === 3, feedback: `Review ${reviews}` };
+    });
+    expect(result.status).toBe("completed");
+    expect(result.tasks[0]?.attempt).toBe(3);
+    expect(result.tasks[0]?.verdict?.accepted).toBe(true);
+    expect(workflowProgressResult(result).tasks[0]?.consultation).toEqual({
+      model: "gpt-6.2-astra",
+      status: "completed",
+    });
+    expect(requests).toBe(1);
+  } finally {
+    if (oldBase === undefined) delete process.env.OPENAI_BASE_URL;
+    else process.env.OPENAI_BASE_URL = oldBase;
+  }
+});
+
+test.each([
+  ["developer", 1, "completed", 1, 0],
+  ["testing", 2, "completed", 2, 0],
+  ["programador", 0, "failed", 2, 0],
+  ["operator", 0, "failed", 2, 0],
+  ["software_qa", 0, "failed", 3, 1],
+] as const)("consultation limits for %s when evaluation accepts attempt %i", async (
+  role, passAttempt, expectedStatus, expectedAttempts, expectedConsultations,
+) => {
+  const { run, store } = await setup([task("task", role)]);
+  let calls = 0;
+  const engine = createWorkflowEngine(store, async () => {
+    calls++;
+    return recommendation;
+  });
+  const result = await engine.execute(scope, run.id, async () => outcome, async (current) => ({
+    accepted: current.attempt === passAttempt,
+    feedback: "Independent review",
+  }));
+  expect(result.status).toBe(expectedStatus);
+  expect(result.tasks[0]?.attempt).toBe(expectedAttempts);
+  expect(calls).toBe(expectedConsultations);
+});
+
+test("interrupting a reserved consultation never dispatches it again after resuming", async () => {
+  const { run, store } = await setup([task("code", "developer")]);
+  const controller = new AbortController();
+  let calls = 0;
+  const consult = async () => {
+    calls++;
+    controller.abort();
+    return recommendation;
+  };
+  const runner = async () => outcome;
+  const reject = async () => ({ accepted: false, feedback: "Independent rejection" });
+  const waiting = await createWorkflowEngine(store, consult).execute(scope, run.id, runner, reject, controller.signal);
+  expect(waiting.status).toBe("waiting");
+  expect(waiting.tasks[0]?.consultation?.status).toBe("requested");
+  const resumed = await createWorkflowEngine(store, consult).execute(scope, run.id, runner, reject);
+  expect(resumed.status).toBe("failed");
+  expect(resumed.tasks[0]?.consultation?.status).toBe("unavailable");
+  expect(resumed.tasks[0]?.attempt).toBe(2);
+  expect(calls).toBe(1);
+});
+
+test("an incomplete Foundry consultation stops without a second generation", async () => {
+  const { run, store } = await setup([task("code", "architect")]);
+  const oldBase = process.env.OPENAI_BASE_URL;
+  process.env.OPENAI_BASE_URL = "https://incomplete-consultant.example.test/openai/v1";
+  let requests = 0;
+  try {
+    const request = (async (url, init) => {
+      requests++;
+      expect(String(url)).toBe("https://incomplete-consultant.example.test/openai/v1/responses");
+      expect(init?.method).toBe("POST");
+      return Response.json({
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+      });
+    }) as typeof fetch;
+    const engine = createWorkflowEngine(store, createProgrammingConsultant("synthetic", request));
+    const result = await engine.execute(scope, run.id, async () => outcome, async () => ({
+      accepted: false,
+      feedback: "Independent rejection",
+    }));
+    expect(result.status).toBe("failed");
+    expect(result.tasks[0]?.attempt).toBe(2);
+    expect(result.tasks[0]?.consultation?.status).toBe("unavailable");
+    expect(requests).toBe(1);
+  } finally {
+    if (oldBase === undefined) delete process.env.OPENAI_BASE_URL;
+    else process.env.OPENAI_BASE_URL = oldBase;
+  }
+});
 
 for (const acceptCorrection of [true, false]) {
   test(`Azure evidence survives rejection and ${acceptCorrection ? "is accepted" : "remains rejected"} without repeating a mutation`, async () => {
@@ -1575,6 +2004,15 @@ test("productivity can prepare person-requested routine changes through the gran
   }
 });
 
+test("productivity can prepare a Google Meet meeting only for a person", () => {
+  const name = "mcp__google-workspace__calendar_create_meet_event";
+  const ref = "google-workspace/calendar_create_meet_event";
+  expect(roleAllowsTool("productivity", name, false, ref, "person")).toBe(true);
+  expect(roleAllowsTool("productivity", name, false, ref, "routine")).toBe(false);
+  expect(roleAllowsTool("productivity", "forged", false, ref, "person")).toBe(false);
+  expect(roleAllowsTool("developer", name, false, ref, "person")).toBe(false);
+});
+
 test("loading a deferred routine schema yields an approval handoff before any write", async () => {
   const name = "mcp__routines__create_routine";
   const grant = {
@@ -1716,7 +2154,7 @@ test("worker model uses tools, checkpoints output and resumes without repeating 
     toolCalls = 0;
   let saved: Checkpoint | undefined;
   const call: ModelCall = async (model) => {
-    expect(model).toBe("gpt-6.1-sol");
+    expect(model).toBe(gemini4Enabled ? "gemini-4-neon" : openDuetModels.sol);
     modelCalls++;
     return modelCalls === 1
       ? {
@@ -1820,8 +2258,8 @@ test("approval refusal becomes a durable waiting action", async () => {
 test("evaluator receives real tool observations in a separate context", async () => {
   const evaluate = createEvaluator(
     async (model, effort, body) => {
-      expect(model).toBe("gpt-6.1-sol");
-      expect(effort).toBe("high");
+      expect(model).toBe(gemini4Enabled ? "gemini-4-argon" : openDuetModels.sol);
+      expect(effort).toBe(gemini4Enabled ? "medium" : "high");
       expect(JSON.parse(String(body.input)).observedToolResults[0].result).toBe(
         "exitCode=0",
       );
@@ -2137,7 +2575,11 @@ test("searches actually reported on an incomplete provider generation are kept w
 });
 
 test("research provider evidence reaches evaluation only after a successful grounded call", async () => {
-  const { run, engine } = await setup([task("research", "researcher")]);
+  const officialUrl = "https://openai.com/research/example";
+  const { run, engine } = await setup([{
+    ...task("research", "researcher"),
+    objective: `Validate the stated date using (${officialUrl}) or https://openai.com/rss.xml and https://untrusted.test/example.`,
+  }]);
   const source = {
     title: "Official documentation",
     url: "https://docs.python.org/3/library/json.html",
@@ -2167,11 +2609,14 @@ test("research provider evidence reaches evaluation only after a successful grou
     call: async () => {
       throw new Error("Research must use its dedicated provider");
     },
-    research: async () => ({
-      text: "json.load reads JSON from a file.",
-      sources: [source],
-      researchEvidence: recordedPages,
-    }),
+    research: async (_objective, _signal, context) => {
+      expect(context?.officialSourceUrls).toEqual([officialUrl]);
+      return {
+        text: "json.load reads JSON from a file.",
+        sources: [source],
+        researchEvidence: recordedPages,
+      };
+    },
     tools: async () => [],
   });
   const result = await engine.execute(scope, run.id, runner, evaluate);
@@ -2280,12 +2725,29 @@ test("large project guides retain complete rules and review revision through the
     },
   });
   expect(executions).toBe(1);
+  let guide = "";
   const evaluate = createEvaluator(
     async (_model, _effort, body) => {
-      const observed = JSON.parse(String(body.input)).observedToolResults;
-      expect(JSON.parse(observed[0].result)).toEqual(instructions);
-      expect(observed[0].args.shell).toBe(true);
-      expect(observed[1].args.instructionsRevision).toBe(instructions.revision);
+      if (typeof body.input === "string") {
+        const observed = JSON.parse(body.input).observedToolResults;
+        expect(observed[0].args.shell).toBe(true);
+        expect(observed[1].args.instructionsRevision).toBe(instructions.revision);
+        const partial = observed[0].partial?.result;
+        guide = partial ? observed[0].result.slice(0, partial.nextOffset) : observed[0].result;
+        if (partial?.remainingText) guide += partial.remainingText;
+        else if (partial) {
+          const output = [];
+          for (let offset = partial.nextOffset; offset < partial.totalCharacters; offset += 2000)
+            output.push({ type: "function_call" as const, name: "read_observation", call_id: "guide-" + offset,
+              arguments: JSON.stringify({ callId: observed[0].callId, field: "result", offset, limit: 2000 }) });
+          return { output };
+        }
+      } else {
+        const reads = (body.input as { type: string; output?: string }[])
+          .filter(entry => entry.type === "function_call_output");
+        guide += reads.map(entry => JSON.parse(entry.output!).text).join("");
+      }
+      expect(JSON.parse(guide)).toEqual(instructions);
       return response(
         '{"accepted":true,"feedback":"Complete observed evidence"}',
       );
@@ -2320,4 +2782,56 @@ test("large project guides retain complete rules and review revision through the
   expect(workflowToolOutput("computer_read_file", "x".repeat(30000))).toContain(
     "Output truncated",
   );
+});
+
+test("an interrupted review with a final specialist receipt can issue just one saved verdict", async () => {
+  const { engine, run, store } = await savedReviewFixture("operator");
+  const before = await store.update(scope, run.id, doc => {
+    const task = doc.tasks[0]!;
+    task.role = "guionista";
+    delete task.verdict;
+    task.checkpoint!.final = JSON.stringify(task.outcome);
+  });
+  const reason = "Vertex model response was incomplete (MAX_TOKENS).";
+  await expect(engine.reevaluateSavedEvidence(scope, run.id, "source", async () => {
+    throw new Error(reason);
+  }, savedReviewReason)).rejects.toThrow(reason);
+  const interrupted = await store.get(scope, run.id);
+  expect(interrupted.events.findLast(event => event.type === "evaluation.interrupted")?.detail).toBe(reason);
+  expect(interrupted.tasks[0]!.verdict).toBeUndefined();
+  expect(interrupted.tasks[0]!.checkpoint).toEqual(before.tasks[0]!.checkpoint);
+  let evaluations = 0;
+  const review = () => engine.reevaluateSavedEvidence(scope, run.id, "source", async () => {
+    evaluations++;
+    return { accepted: true, feedback: "Se comprobó el resultado guardado." };
+  }, savedReviewReason);
+  const result = await review();
+  await review();
+  expect(evaluations).toBe(1);
+  expect(result.tasks[0]!.checkpoint).toEqual(before.tasks[0]!.checkpoint);
+  expect(result.tasks[0]!.attempt).toBe(before.tasks[0]!.attempt);
+});
+
+test("a saved research evaluation stopped by the input budget resumes the verdict without a second search", async () => {
+  const { engine, run, store } = await setup([task("research", "researcher")]);
+  let searches = 0;
+  const runResearch: Runner = async ({ checkpoint }) => {
+    searches++;
+    await checkpoint({ steps: 1, input: [], final: JSON.stringify(outcome), calls: [{
+      id: "observed", name: "vertex_grounded_research", state: "completed", args: {}, result: "{\"confirmed\":true}",
+    }] });
+    return outcome;
+  };
+  const failed = await engine.execute(scope, run.id, runResearch, async () => {
+    throw new ModelInputBudgetError(28333, 27808);
+  });
+  expect(failed.tasks[0]!.reason).toStartWith("Evaluación: La petición");
+  const oldRow = await store.update(scope, run.id, doc => {
+    doc.tasks[0]!.reason = doc.tasks[0]!.reason!.replace(/^Evaluación: /, "");
+  });
+  expect(() => validateFailedTaskRetry(oldRow, ["research"])).not.toThrow();
+  const resumed = await engine.execute(scope, run.id, runResearch, accepted, undefined, ["research"]);
+  expect(resumed.status).toBe("completed");
+  expect(searches).toBe(1);
+  expect(resumed.tasks[0]!.checkpoint).toEqual(failed.tasks[0]!.checkpoint);
 });

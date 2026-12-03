@@ -12,7 +12,7 @@ import {
 import { createDatabase } from "../src/db/client";
 import { agents, users } from "../src/db/schema";
 import { createWorkflowEngine } from "../src/openduet/multiagent/engine";
-import { createMultiAgentRoutes } from "../src/openduet/multiagent/routes";
+import { createMultiAgentRoutes, workflowActivity } from "../src/openduet/multiagent/routes";
 import { createAgentRunner } from "../src/openduet/multiagent/runners";
 import { createMultiAgentRuntime } from "../src/openduet/multiagent/runtime";
 import { createWorkflowStore } from "../src/openduet/multiagent/store";
@@ -248,7 +248,8 @@ test("a chat browser request persists the routed specialist and reuses its verif
       },
     })
     .find((tool) => tool.name === "run_multi_agent_workflow")!;
-  const response = JSON.parse(await launch.execute(plan));
+  const sourceToolCallId = `chat-call-${prefix}`;
+  const response = JSON.parse(await launch.execute(plan, { toolCallId: sourceToolCallId }));
   expect(response.status).toBe("completed");
   expect(response.tasks[0]).toMatchObject({
     role: "visual",
@@ -256,6 +257,11 @@ test("a chat browser request persists the routed specialist and reuses its verif
     outcome: { text: "Fixture" },
   });
   const saved = await store.get(scope, response.id);
+  expect((await store.forToolCall(owner, sourceToolCallId))?.id).toBe(saved.id);
+  expect(await store.forToolCall(other, sourceToolCallId)).toBeUndefined();
+  expect(workflowActivity(saved).tasks[0]?.calls).toEqual([
+    { id: expect.any(String), name: "computer_navigate", state: "completed" },
+  ]);
   expect(saved.tasks[0]?.checkpoint?.calls).toHaveLength(1);
   expect(saved.tasks[0]?.requiredTools).toEqual(["computer_navigate"]);
   granted = false;

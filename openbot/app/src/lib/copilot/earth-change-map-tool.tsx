@@ -6,9 +6,9 @@ import {
 } from "@openbot/shared/earth-change-map";
 import { useMemo } from "react";
 import { z } from "zod";
+import { PendingApprovals } from "@/components/approvals/inline-approval";
 import { EarthChangeMap } from "@/components/channels/earth-change-map";
 import { InteractiveSurface } from "@/components/channels/interactive-surface";
-import { ToolLine } from "@/components/channels/tool-line";
 import { asText, withoutUntrustedEnvelope } from "@/lib/plugins/tool-result";
 
 export function readEarthMapResult(result: string) {
@@ -40,7 +40,7 @@ function EarthMapCard({ result }: { result: unknown }) {
       </p>
     );
   return (
-    <InteractiveSurface title="Mapa de diferencias de AlphaEarth">
+    <InteractiveSurface title="Mapa de cambios del terreno">
       <EarthChangeMap data={map} />
     </InteractiveSurface>
   );
@@ -61,6 +61,11 @@ const workflowResult = z.object({
       z.object({
         id: z.string(),
         role: z.string(),
+        model: z.string().optional(),
+        status: z.string().optional(),
+        pendingAction: z
+          .array(z.object({ callId: z.string(), tool: z.string() }))
+          .optional(),
         geospatialMaps: z
           .array(
             z.object({
@@ -90,47 +95,28 @@ export function readDelegatedEarthMaps(result: unknown) {
     ) ?? []
   );
 }
-const workflowStatuses = {
-  pending: "En cola",
-  running: "En curso",
-  completed: "Completado",
-  waiting: "En espera",
-  failed: "Fallido",
-  cancelled: "Cancelado",
-};
-/** Render observed delegated data directly; this component never invokes an Earth API. */
-export function DelegatedEarthMapCard({
-  result,
-  running = false,
-}: {
-  result: unknown;
-  running?: boolean;
-}) {
+/** Keep the tools' interactive results and approval controls in the conversation. */
+export function DelegatedEarthMapCard({ result }: { result: unknown }) {
   const workflow = useMemo(() => readWorkflowResult(result), [result]);
-  const maps = useMemo(() => readDelegatedEarthMaps(result), [result]);
+  const maps =
+    workflow?.tasks.flatMap((task) =>
+      task.role === "geospatial" ? (task.geospatialMaps ?? []) : [],
+    ) ?? [];
+  const pendingIds =
+    workflow?.status === "waiting"
+      ? workflow.tasks.flatMap((task) =>
+          (task.pendingAction ?? []).map((action) => action.callId),
+        )
+      : [];
   return (
     <>
-      <ToolLine
-        label="Trabajo multiagente"
-        detail={workflow?.objective}
-        running={running}
-        refused={workflow?.status === "failed"}
-      >
-        {workflow ? (
-          <p>
-            {workflowStatuses[workflow.status]} ·{" "}
-            <a href="/agents" className="underline">
-              Ver actividad de los agentes
-            </a>
-          </p>
-        ) : typeof result === "string" ? (
-          <p>{asText(result).slice(0, 800)}</p>
-        ) : null}
-      </ToolLine>
+      {pendingIds.length > 0 ? (
+        <PendingApprovals toolCallIds={pendingIds} />
+      ) : null}
       {maps.map(({ toolCallId, map }) => (
         <InteractiveSurface
           key={toolCallId}
-          title="Mapa de diferencias de AlphaEarth"
+          title="Mapa de cambios del terreno"
         >
           <EarthChangeMap data={map} />
         </InteractiveSurface>
@@ -138,6 +124,7 @@ export function DelegatedEarthMapCard({
     </>
   );
 }
+
 const workflowParameters = z.object({
   objective: z.string().optional(),
   workflowId: z.string().optional(),
@@ -154,32 +141,22 @@ export function EarthChangeMapTool() {
   useRenderTool({
     name: "run_multi_agent_workflow",
     parameters: workflowParameters,
-    render: ({ result, status }) => (
-      <DelegatedEarthMapCard
-        result={result}
-        running={status !== "complete" && result === undefined}
-      />
-    ),
+    render: ({ result }) => <DelegatedEarthMapCard result={result} />,
+  });
+  useRenderTool({
+    name: "research_public_question",
+    parameters: workflowParameters,
+    render: ({ result }) => <DelegatedEarthMapCard result={result} />,
   });
   useRenderTool({
     name: "resume_multi_agent_workflow",
     parameters: workflowParameters,
-    render: ({ result, status }) => (
-      <DelegatedEarthMapCard
-        result={result}
-        running={status !== "complete" && result === undefined}
-      />
-    ),
+    render: ({ result }) => <DelegatedEarthMapCard result={result} />,
   });
   useRenderTool({
     name: "get_multi_agent_workflow",
     parameters: workflowParameters,
-    render: ({ result, status }) => (
-      <DelegatedEarthMapCard
-        result={result}
-        running={status !== "complete" && result === undefined}
-      />
-    ),
+    render: ({ result }) => <DelegatedEarthMapCard result={result} />,
   });
   return null;
 }

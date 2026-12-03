@@ -11,7 +11,6 @@ import {
 import { PageCard } from "@/components/duet/page-card";
 import { PageSheet } from "@/components/duet/page-sheet";
 import { PageBlocks, SlideCard } from "@/components/duet/page-view";
-import { filterPages, MAKE_KINDS } from "@/components/shell/make-screen";
 import { type PageBlock, type PageRecord, pageKeys } from "@/lib/pages/queries";
 import { queryClient } from "@/query-client";
 import { settleReactWork } from "./settle-react-work";
@@ -52,17 +51,7 @@ function page(): PageRecord {
   };
 }
 
-test("the six stored kinds filter independently and content SVG replaces the fallback preview", () => {
-  const pages = MAKE_KINDS.map((kind) => ({
-    ...page(),
-    id: kind.id,
-    kind: kind.id,
-  }));
-  expect(new Set(pages.map((page) => page.kind)).size).toBe(6);
-  for (const kind of MAKE_KINDS)
-    expect(filterPages(pages, kind.id).map((page) => page.id)).toEqual([
-      kind.id,
-    ]);
+test("content SVG replaces the fallback preview", () => {
   const view = render(
     <PageCard
       page={page()}
@@ -219,7 +208,7 @@ test.each(["row", "grid"] as const)(
   },
 );
 
-test("full-page actions copy a link, prefill revision, start a task, and delete; checklist reloads checked", async () => {
+test("saved page actions copy a link, start a task, and delete; checklist reloads checked", async () => {
   let saved = page();
   let detailGets = 0;
   const requests: { url: string; method: string; body: unknown }[] = [];
@@ -310,33 +299,13 @@ test("full-page actions copy a link, prefill revision, start a task, and delete;
       name: "Check coils",
     }).checked,
   ).toBe(true);
-  fireEvent.click(within(sheet).getByRole("button", { name: "Page actions" }));
-  fireEvent.click(within(sheet).getByRole("button", { name: "Share" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Medidas de la página" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Compartir" }));
   await waitFor(() => expect(copied).toBe("http://localhost:3010/make/plan-1"));
-  fireEvent.click(within(sheet).getByRole("button", { name: "Page actions" }));
-  await waitFor(() =>
-    expect(
-      within(sheet)
-        .getByRole("button", { name: "Revise" })
-        .hasAttribute("disabled"),
-    ).toBe(false),
-  );
-  fireEvent.click(within(sheet).getByRole("button", { name: "Revise" }));
-  const revise = await view.findByRole("dialog", {
-    name: "What should change?",
-  });
-  expect(
-    (within(revise).getByRole("textbox") as HTMLTextAreaElement).value,
-  ).toContain("Revise “Kiln plan”: …");
-  fireEvent.click(within(revise).getByRole("button", { name: "Close" }));
-  await waitFor(() =>
-    expect(
-      view.queryByRole("dialog", { name: "What should change?" }),
-    ).toBeNull(),
-  );
-  fireEvent.click(within(sheet).getByRole("button", { name: "Page actions" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Medidas de la página" }));
+  expect(within(sheet).queryByRole("button", { name: "Revisar" })).toBeNull();
   fireEvent.click(
-    within(sheet).getByRole("button", { name: "Turn into a task" }),
+    within(sheet).getByRole("button", { name: "Convertirse en una tarea" }),
   );
   await waitFor(() => expect(closed).toBe(1));
   expect(
@@ -346,7 +315,7 @@ test("full-page actions copy a link, prefill revision, start a task, and delete;
     instruction:
       "Read saved page plan-1 with read_page, then carry out the plan in “Kiln plan”. Ask before any external action that needs approval.",
   });
-  fireEvent.click(within(sheet).getByRole("button", { name: "Delete" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Eliminar" }));
   await waitFor(() =>
     expect(requests.filter((request) => request.method === "DELETE")).toEqual([
       { url: "/api/openduet/pages/plan-1", method: "DELETE", body: null },

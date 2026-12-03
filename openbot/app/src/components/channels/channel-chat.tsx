@@ -18,10 +18,15 @@ import {
 import { attachmentModality } from "@/components/channels/chat-messages";
 import { toAgentOptions } from "@/components/channels/composer";
 import { ConversationView } from "@/components/channels/conversation-view";
+import { revisionContent, revisedMessageId, type MessageRevision } from "./message-revisions";
+import { useTurnTimes } from "./turn-times";
 import {
+  readStoppedTurns,
+  rememberStoppedTurn,
   seedMessage,
   takeFirstMessage,
   transcriptMessages,
+  withStoppedTurns,
 } from "@/components/channels/transcript-messages";
 import { VoiceCallWidget } from "@/components/channels/voice-call-widget";
 import { HandoffResumeNotice } from "@/components/computer/handoff-resume-notice";
@@ -208,7 +213,7 @@ export function channelHistoryNotice({
  * Return the original array when nothing was added or corrected so refreshes can wait for the store
  * to catch up.
  */
-function mergeStoredMessages(
+export function mergeStoredMessages(
   local: Message[],
   stored: Message[],
   fromStore: ReadonlySet<string>,
@@ -229,8 +234,21 @@ function mergeStoredMessages(
     }
   }
   let corrected = false;
+  const receipts = new Set(stored.flatMap(message => message.role === "tool" && !isApprovalWaitingResult(message)
+    ? [message.toolCallId] : []));
   const current = local.map((message) => {
     const storedMessage = seenStored.get(message.id);
+    // A gateway snapshot may stop at the approval interrupt. Recover later, answered
+    // calls even when the assistant's message ID already exists in the live transcript.
+    if (settled && !fromStore.has(message.id) && message.role === "assistant" && storedMessage?.role === "assistant") {
+      const existing = message.toolCalls ?? [];
+      const ids = new Set(existing.map(call => call.id));
+      const missing = (storedMessage.toolCalls ?? []).filter(call => !ids.has(call.id) && receipts.has(call.id));
+      if (missing.length) {
+        corrected = true;
+        return {...message, toolCalls: [...existing, ...missing]};
+      }
+    }
     const newer = fromStore.has(message.id) || (settled && longerStoredReply(message, storedMessage))
       ? storedMessage : undefined;
     if (!newer || sameContent(newer, message)) return message;
@@ -388,6 +406,7 @@ export function ChannelChat({
   channel,
   runtimeAgentId,
   inShell = false,
+  embeddedPrompt,
   topic,
   task,
   lead,
@@ -398,6 +417,8 @@ export function ChannelChat({
   runtimeAgentId: string;
   /** The app shell's Chat tab; see `ConversationView`. */
   inShell?: boolean;
+  /** Accepted prompt to show until this background thread starts streaming. */
+  embeddedPrompt?: Message;
   /** What the conversation is about, drawn above it as the film's topic label. */
   topic?: string | null;
   /**
@@ -452,6 +473,7 @@ export function ChannelChat({
    * and anything typed is Queued until it ends. See `follow` below.
    */
   const [following, setFollowing] = useState(false);
+  const { times, markStart, markEnd } = useTurnTimes(channel.id, channel.threadId, following);
   const followingRef = useRef(false);
   const [queueWaiting, setQueueWaiting] = useState(false);
   const followedTurn = useRef<{
@@ -1050,6 +1072,8 @@ export function ChannelChat({
 
   // Run failures arrive as events and are reported only for turns started in this mount.
   const [runError, setRunErrorState] = useState<string | null>(null);
+  const [stoppedTurns, setStoppedTurns] = useState(() => readStoppedTurns(channel.id));
+  const activePromptId = useRef<string | null>(null);
   /**
    * Every report goes through here, so the note kept for a reload is always the one on screen, kept
    * with the conversation's last message so a reload shows it only while it is still the latest
@@ -1178,6 +1202,7 @@ export function ChannelChat({
     attachments: Attachment[],
     skipIf?: () => boolean,
     selectedSkills: readonly string[] = [],
+    revision?: MessageRevision,
   ) => {
     // Wait briefly for the runtime agent instance before adding the message.
     if (!isReadyRef.current) {
@@ -1273,10 +1298,12 @@ export function ChannelChat({
         ),
       );
 
-    const userMessageId = newId();
+    const userMessageId = revision ? revisedMessageId(revision.id, newId()) : newId();
+    markStart(userMessageId);
+    activePromptId.current = userMessageId;
     added.add(userMessageId);
     target.addMessage({
-      content: toMessageContent(trimmed, attachments),
+      content: toMessageContent(revision ? revisionContent(revision.text, trimmed) : trimmed, attachments),
       id: userMessageId,
       role: "user",
     });
@@ -1559,8 +1586,8 @@ export function ChannelChat({
     attachments: Attachment[] = [],
     {
       skipIf,
-      selectedSkills = [],
-    }: { skipIf?: () => boolean; selectedSkills?: readonly string[] } = {},
+      selectedSkills = [], revision,
+    }: { skipIf?: () => boolean; selectedSkills?: readonly string[]; revision?: MessageRevision } = {},
   ) => {
     const trimmed = text.trim();
     // A pasted screenshot with no caption is still a message to send: `canSendDraft` already
@@ -1594,6 +1621,7 @@ export function ChannelChat({
         attachments,
         skipIf,
         selectedSkills,
+        revision,
       );
     } finally {
       turnsRef.current -= 1;
@@ -1601,6 +1629,8 @@ export function ChannelChat({
       // Sent from here rather than from an effect on `turnsInFlight`: this runs after unmount, that
       // does not, and the last turn out is what takes the roster's working indicator down.
       if (turnsRef.current === 0) {
+        if (activePromptId.current) markEnd(activePromptId.current);
+        activePromptId.current = null;
         // A delayed start must settle before its release, including after this tab unmounts.
         // `setChannelBusy` absorbs transport failures: a lost response may still have committed.
         void busyStarted.then(() =>
@@ -1687,6 +1717,10 @@ export function ChannelChat({
     },
   });
   const stopTask = () => {
+    // A new run can be stoppable before React paints its user message.
+    const promptId = activePromptId.current ??
+      visibleMessages.findLast((message) => message.role === "user")?.id ?? null;
+    setStoppedTurns(rememberStoppedTurn(channel.id, stoppedTurns, promptId));
     awaitingReply.current = false;
     stopEpoch.current++;
     followAbort.current?.abort();
@@ -1950,10 +1984,15 @@ export function ChannelChat({
     restoring ? NOTHING : (standIn ?? agent.messages),
     seed,
   );
+  const busy = agent.isRunning || turnsInFlight > 0 || following || taskBusy;
   const recordedOrQueued = new Set([
     ...messages.map((message) => message.id),
     ...(task?.queued ?? []).map((reply) => reply.messageId),
   ]);
+  const visibleMessages = withVoiceChats([
+    ...messages,
+    ...taskPreviews.filter((message) => !recordedOrQueued.has(message.id)),
+  ], voiceArchive.entries);
 
   /*
    * The failed turn's sentence from before a reload, while nothing has happened since: read only
@@ -1972,7 +2011,12 @@ export function ChannelChat({
       agentId={channelAgentId}
       threadId={channel.threadId}
     >
-      <ConversationProvider ask={askFromComponent}>
+      <ConversationProvider
+        threadId={channel.threadId}
+        ask={askFromComponent}
+        authorRole={runtimeAgentId === "openduet" ? "orchestrator" : runtimeAgentId}
+        authorName={runtimeAgentId === "openduet" ? "Orquestador" : botName}
+      >
         <div className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
           <VoiceCallWidget
             call={call}
@@ -1985,13 +2029,21 @@ export function ChannelChat({
             taskRunning={agent.isRunning || runsInFlight > 0}
           />
           <ConversationView
+            embedded={Boolean(embeddedPrompt)}
+            locationConsent={runtimeAgentId === "openduet"}
             approvals={presenceInbox.data?.requests}
             folded={folded}
+            times={times}
+            editable={!task && channel.active && !busy && !restoring}
             serverQueued={task?.queued}
             inShell={inShell}
             lead={lead ?? (topic ? <Topic>{topic}</Topic> : null)}
             placeholder={
-              task ? "Escribe una respuesta…" : "Escribe un mensaje…"
+              task
+                ? "Escribe una respuesta…"
+                : busy || restoring || !channel.active || runError || recalledError
+                  ? "Escribe un mensaje…"
+                  : undefined
             }
             queuedNotice={
               following && followQuiet
@@ -2015,7 +2067,7 @@ export function ChannelChat({
              * and `agent.isRunning` alone leaves that gap unmarked — which is the one moment the
              * "Thinking" line exists for. Same value as `pending`, deliberately.
              */
-            busy={agent.isRunning || turnsInFlight > 0 || following || taskBusy}
+            busy={busy}
             // The `/` menu exposes only skills granted to this Bot.
             commands={task?.send && !task.durable ? undefined : skillCommands}
             // Readiness is handled by `say`; deletion is the only disabled-chat state.
@@ -2027,15 +2079,7 @@ export function ChannelChat({
              * restoring rows stand in until the whole transcript is here, and it then opens at the
              * latest message.
              */
-            messages={withVoiceChats(
-              [
-                ...messages,
-                ...taskPreviews.filter(
-                  (message) => !recordedOrQueued.has(message.id),
-                ),
-              ],
-              voiceArchive.entries,
-            )}
+            messages={embeddedPrompt && !visibleMessages.length ? [embeddedPrompt] : withStoppedTurns(visibleMessages, stoppedTurns)}
             notice={
               /*
                * Two things can be worth saying at once — a deleted coworker and a history with holes in
@@ -2140,6 +2184,7 @@ export function ChannelChat({
                 );
 
               await say(draft.text, skillInstructions, draft.attachments, {
+                revision: draft.revisionOf,
                 selectedSkills: selectedSkills.map((command) => command.id),
               });
             }}

@@ -9,6 +9,50 @@ import {
   WINDOWS_TOOLS,
 } from "../src/plugins/windows-desktop";
 
+test("a single approved focus waits for native control, checks the window again and switches only once", async () => {
+  const entry = {
+    id: 123,
+    pid: 321,
+    exe: "notepad.exe",
+    title: "Ficha",
+    foreground: false,
+    rect: [0, 0, 500, 500] as [number, number, number, number],
+  };
+  const calls: string[] = [];
+  let state = "user";
+  const adapter = createWindowsDesktopAdapter("owner", {
+    windows: async () => [{ ...entry }],
+    call: async (name) => {
+      calls.push(name);
+      if (name === "ControlStatus") {
+        const snapshot = { state, wait_seconds: 0 };
+        if (state === "user") state = "ready";
+        return { text: JSON.stringify(snapshot) };
+      }
+      if (name === "App") entry.foreground = true;
+      return {
+        text:
+          name === "Snapshot"
+            ? 'UI Tree:\nwindow "Ficha"\n(100,120) edit "nota"'
+            : "ok",
+      };
+    },
+    close: async () => {},
+  });
+  const args = { windowId: 123 };
+  const connection = { actorId: "owner", botId: "openduet" };
+  expect((await adapter.call(connection, "focus_window", args)).isError).toBe(
+    false,
+  );
+  expect(calls).toEqual(["ControlStatus", "ControlStatus", "App", "Snapshot"]);
+  calls.length = 0;
+  state = "takeover_pending";
+  expect((await adapter.call(connection, "focus_window", args)).isError).toBe(
+    true,
+  );
+  expect(calls).toEqual(["ControlStatus"]);
+});
+
 function fixture() {
   let time = 100000;
   let foreground = true;
@@ -83,6 +127,123 @@ test("desktop identity and exact bot scope are checked before native IO", async 
       .isError,
   ).toBe(true);
   expect(f.calls).toEqual([]);
+});
+test("Word, Excel, Chrome and VS Code accept input in the observed window only", async () => {
+  for (const [app, executable, className, args] of [
+    ["word", "WINWORD.EXE", "OpusApp", ["/w"]],
+    ["excel", "EXCEL.EXE", "XLMAIN", ["/x"]],
+    [
+      "chrome",
+      "chrome.exe",
+      "Chrome_WidgetWin_1",
+      ["--new-window", "about:blank"],
+    ],
+    ["vscode", "Code.exe", "Chrome_WidgetWin_1", ["--new-window"]],
+  ] as const) {
+    const oldWindow = {
+      id: 1,
+      pid: 51,
+      exe: executable,
+      title: "Ventana anterior",
+      className,
+      foreground: false,
+      rect: [0, 0, 600, 400] as [number, number, number, number],
+    };
+    const newWindow = {
+      ...oldWindow,
+      id: 2,
+      pid: 52,
+      title: "Ventana nueva",
+      foreground: true,
+    };
+    const calls: { name: string; args: Record<string, unknown> }[] = [];
+    const path = `C:\\Program Files\\Example\\${executable}`;
+    const adapter = createWindowsDesktopAdapter(
+      "owner",
+      {
+        async windows() {
+          return calls.length
+            ? [
+                oldWindow,
+                newWindow,
+                { ...newWindow, id: 3, exe: "unknown.exe" },
+                { ...newWindow, id: 4, className: "#32770" },
+              ]
+            : [oldWindow];
+        },
+        async call(name, args) {
+          calls.push({ name, args });
+          return {
+            text:
+              name === "Snapshot"
+                ? 'UI Tree:\nwindow "Ventana nueva"\n(100,120) edit "Prueba"'
+                : "Action sent",
+          };
+        },
+        async close() {},
+      },
+      Date.now,
+      async (requested) => (requested === app ? path : undefined),
+    );
+    const connection = { actorId: "owner", botId: "openduet" };
+    expect(
+      (await adapter.call(connection, "open_app", { app, args: ["override"] }))
+        .isError,
+    ).toBe(true);
+    expect(calls).toEqual([]);
+    const opened = await adapter.call(connection, "open_app", { app });
+    expect(opened.isError).toBe(false);
+    expect(JSON.parse(opened.text)).toMatchObject({
+      app,
+      launched: true,
+      windows: [newWindow],
+    });
+    const listed = await adapter.call(connection, "list_windows", { app });
+    expect(JSON.parse(listed.text).windows).toEqual([oldWindow, newWindow]);
+    expect(
+      (await adapter.call(connection, "snapshot", { windowId: 3 })).isError,
+    ).toBe(true);
+    expect(
+      (await adapter.call(connection, "snapshot", { windowId: 4 })).isError,
+    ).toBe(true);
+    const observed = await adapter.call(connection, "snapshot", {
+      windowId: 2,
+    });
+    expect(observed.isError).toBe(false);
+    let snapshotId = JSON.parse(observed.text).snapshotId;
+    for (const [tool, input] of [
+      ["click", { x: 100, y: 120 }],
+      ["type_text", { x: 100, y: 120, text: "Prueba" }],
+      ["press_key", { key: "end" }],
+    ] as const) {
+      const action = await adapter.call(connection, tool, {
+        ...input,
+        windowId: 2,
+        snapshotId,
+      });
+      expect(action.isError).toBe(false);
+      const next = JSON.parse(action.text).snapshotId;
+      expect(next).not.toBe(snapshotId);
+      snapshotId = next;
+    }
+    expect(calls.filter(({ name }) => name !== "Snapshot")).toEqual([
+      {
+        name: "App",
+        args: { mode: "launch_executable", executable: path, args },
+      },
+      { name: "Click", args: { loc: [100, 120], button: "left", clicks: 1 } },
+      {
+        name: "Type",
+        args: {
+          loc: [100, 120],
+          text: "Prueba",
+          clear: false,
+          press_enter: false,
+        },
+      },
+      { name: "Shortcut", args: { shortcut: "end" } },
+    ]);
+  }
 });
 test("input consumes one observed snapshot and returns a new observation", async () => {
   const f = fixture();
@@ -204,6 +365,48 @@ test("a changed UI returns a new observation without sending the old action", as
   expect(JSON.parse(result.text).actionSkipped).toBe(true);
   expect(JSON.parse(result.text).snapshotId).not.toBe(before.snapshotId);
   expect(calls).toEqual(["Snapshot", "Snapshot"]);
+});
+
+test("Word rechecks the exact click target when unrelated scroll controls disappear", async () => {
+  const calls: string[] = [];
+  const window = {
+    id: 2,
+    pid: 3,
+    exe: "winword.exe",
+    className: "OpusApp",
+    title: "Document1 - Word",
+    foreground: true,
+    rect: [0, 0, 800, 600] as [number, number, number, number],
+  };
+  const adapter = createWindowsDesktopAdapter("owner", {
+    async windows() {
+      return [window];
+    },
+    async call(name) {
+      calls.push(name);
+      const tree =
+        calls.length === 1
+          ? '├── (240,180) document "Document1" [focused]\n└── pane "Vertical"'
+          : '└── (240,180) document "Document1" [focused]';
+      return {
+        text:
+          name === "Snapshot"
+            ? `UI Tree:\nwindow "Document1 - Word"\n${tree}`
+            : "Clicked",
+      };
+    },
+    async close() {},
+  });
+  const connection = { actorId: "owner", botId: "openduet" };
+  const before = await adapter.call(connection, "snapshot", { windowId: 2 });
+  const result = await adapter.call(connection, "click", {
+    windowId: 2,
+    snapshotId: JSON.parse(before.text).snapshotId,
+    x: 240,
+    y: 180,
+  });
+  expect(JSON.parse(result.text).action).toBe("Clicked");
+  expect(calls).toEqual(["Snapshot", "Snapshot", "Click", "Snapshot"]);
 });
 test("a bounded key sequence observes each step and consumes its approval snapshot", async () => {
   const f = fixture();

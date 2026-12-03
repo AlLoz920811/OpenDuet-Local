@@ -2,6 +2,8 @@
 export type SpecialistRole =
   | "architect"
   | "developer"
+  | "testing"
+  | "software_qa"
   | "researcher"
   | "geospatial"
   | "azure"
@@ -9,11 +11,15 @@ export type SpecialistRole =
   | "visual"
   | "memory"
   | "productivity"
+  | "scout_prospector"
+  | "scout_verifier"
+  | "scout_analyst"
   | "director"
   | "guionista"
   | "artista"
   | "modelador"
   | "animador"
+  | "tecnico_render"
   | "optimizador"
   | "programador"
   | "disenador"
@@ -21,6 +27,42 @@ export type SpecialistRole =
   | "publicador"
   | "auxiliar";
 export type ObservedRole = SpecialistRole | "orchestrator" | "evaluator";
+export type WorkflowActivity = {
+  id: string;
+  status: Exclude<WorkStatus, "reviewing">;
+  canResume?: boolean;
+  scout?: import("./workflow-widgets").ScoutOpportunity[];
+  scheduleFields?: import("./workflow-widgets").ScheduleField[];
+  tasks: {
+    id: string;
+    role: SpecialistRole;
+    model: string;
+    objective: string;
+    requiredTools: string[];
+    dependsOn: string[];
+    status: WorkStatus;
+    started: boolean;
+    resultSummary?: string;
+    evaluation?: "accepted" | "rejected";
+    evidenceCount?: number;
+    tests?: { id: string; exitCode?: number; timedOut?: boolean }[];
+    calls: {
+      id: string;
+      name: string;
+      media?: import("./creative-media").CreativeMedia;
+      quote?: boolean;
+      widget?: import("./workflow-widgets").WorkflowWidget;
+      state:
+        | "pending"
+        | "executing"
+        | "completed"
+        | "waiting"
+        | "uncertain"
+        | "failed"
+        | "reused";
+    }[];
+  }[];
+};
 export type WorkStatus =
   | "pending"
   | "running"

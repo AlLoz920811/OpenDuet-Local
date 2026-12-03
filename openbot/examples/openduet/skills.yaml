@@ -20,6 +20,21 @@
 # Refs are `<serverId>/<toolName>`, the same form a grant is written in. `google-drive` and `notion`
 # are catalogue connectors; a server an administrator adds by URL uses the id it was given.
 skills:
+  - slug: memoria-del-proyecto
+    title: Memoria del proyecto
+    summary: Guarda, recuerda, organiza y consulta acuerdos, notas e historial del proyecto entre sesiones.
+    instructions: >-
+      Consulta project_memory_read para buscar por tema, abrir IDs, listar, contar, reunir contexto,
+      ver versiones y fuentes, contrastar afirmaciones registradas y exportar páginas JSON.
+      Usa project_memory_write si la persona pide guardar, editar, ampliar, reemplazar, organizar,
+      relacionar, revisar, importar, extraer, consolidar, promover, archivar, restaurar, deshacer,
+      borrar o limpiar notas caducadas. Extraer prepara un borrador. Guardar requiere una solicitud
+      explícita. Pregunta por referencias ambiguas. Presenta la confirmación del servidor para el
+      borrado. Mantén separados los recordatorios con fecha y las operaciones de memoria.
+    tools:
+      - bot/project_memory_read
+      - bot/project_memory_write
+
   - slug: earth-ai
     title: Earth AI · AlphaEarth
     summary: Consulta características satelitales, compara puntos y genera mapas de diferencias de todo el Jardín Zenea entre 2017 y 2024 con AlphaEarth.

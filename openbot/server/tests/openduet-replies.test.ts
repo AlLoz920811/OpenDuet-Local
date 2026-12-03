@@ -32,10 +32,10 @@ describe("the suggest_replies tool", () => {
     expect(held.map((granted) => granted.ref)).toEqual([
       "openduet/morning_brief",
       "openduet/suggest_replies",
+      "openduet/show_outlook_table",
       "openduet/add_tasks",
       "openduet/offer_task",
       "openduet/read_page",
-      "openduet/make_page",
     ]);
   });
 

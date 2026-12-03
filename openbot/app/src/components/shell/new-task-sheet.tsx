@@ -90,6 +90,7 @@ export function NewTaskSheet({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="duet-veil fixed inset-0 z-50 transition-opacity duration-[var(--duet-dur-enter)] data-ending-style:duration-[var(--duet-dur-swap)] data-ending-style:opacity-0 data-starting-style:opacity-0" />
         <DialogPrimitive.Popup
+          data-dialog-pop
           className={cn(
             "duet-face fixed inset-x-0 bottom-0 z-50 mx-auto max-h-dvh w-full max-w-[430px] overflow-y-auto overscroll-contain px-2.5 pb-[max(env(safe-area-inset-bottom),12px)] text-duet-ink outline-none",
             "transition-[opacity,translate] motion-safe:duration-[var(--duet-dur-sheet)] motion-safe:data-ending-style:duration-[var(--duet-dur-enter)] motion-safe:data-ending-style:translate-y-full motion-safe:data-starting-style:translate-y-full motion-reduce:duration-[var(--duet-dur-swap)] motion-reduce:data-ending-style:opacity-0 motion-reduce:data-starting-style:opacity-0",

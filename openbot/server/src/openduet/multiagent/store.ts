@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import type { Database } from "../../db/client";
 import { multiAgentResources, multiAgentRuns } from "../../db/schema";
 import { type Plan, type Workflow, WorkflowUnavailable } from "./contracts";
@@ -11,6 +11,9 @@ export interface WorkflowStore {
     requestKey: string,
     sourceRunId: string,
     plan: Plan,
+    sourceToolCallId?: string,
+    inspectionTaskId?: string,
+    creativeRequest?: Workflow["creativeRequest"],
   ): Promise<Workflow>;
   get(scope: Scope, id: string): Promise<Workflow>;
   update(
@@ -29,16 +32,22 @@ export function newWorkflow(
   scope: Scope,
   sourceRunId: string,
   plan: Plan,
+  sourceToolCallId?: string,
+  inspectionTaskId?: string,
+  creativeRequest?: Workflow["creativeRequest"],
 ): Workflow {
   const now = new Date().toISOString();
   return {
     ...scope,
     id: randomUUID(),
     sourceRunId,
+    ...(creativeRequest ? {creativeRequest} : {}),
+    ...(sourceToolCallId ? { sourceToolCallId } : {}),
     objective: plan.objective,
     status: "pending",
     tasks: plan.tasks.map((task) => ({
       ...task,
+      ...(task.role === "visual" && task.id === inspectionTaskId ? { singleBrowserInspection: true as const } : {}),
       status: "pending",
       attempt: 0,
     })),
@@ -54,6 +63,7 @@ export function createWorkflowStore(database: Database): WorkflowStore & {
   byRequestKey(scope: Scope, requestKey: string): Promise<Workflow | undefined>;
   list(ownerId: string): Promise<Workflow[]>;
   forOwner(ownerId: string, id: string): Promise<Workflow | undefined>;
+  forToolCall(ownerId: string, toolCallId: string): Promise<Workflow | undefined>;
 } {
   async function acquireResource(name: string, lease: string) {
     const rows = await database
@@ -108,6 +118,17 @@ export function createWorkflowStore(database: Database): WorkflowStore & {
   return {
     get,
     byRequestKey,
+    async forToolCall(ownerId, toolCallId) {
+      const [row] = await database
+        .select({ document: multiAgentRuns.document })
+        .from(multiAgentRuns)
+        .where(and(
+          eq(multiAgentRuns.ownerId, ownerId),
+          sql`${multiAgentRuns.document}->>'sourceToolCallId' = ${toolCallId}`,
+        ))
+        .limit(1);
+      return row?.document;
+    },
     async forOwner(ownerId, id) {
       const [row] = await database
         .select()
@@ -126,8 +147,8 @@ export function createWorkflowStore(database: Database): WorkflowStore & {
         .limit(50);
       return rows.map((row) => row.document);
     },
-    async create(scope, requestKey, sourceRunId, plan) {
-      const run = newWorkflow(scope, sourceRunId, plan);
+    async create(scope, requestKey, sourceRunId, plan, sourceToolCallId, inspectionTaskId, creativeRequest) {
+      const run = newWorkflow(scope, sourceRunId, plan, sourceToolCallId, inspectionTaskId, creativeRequest);
       await database
         .insert(multiAgentRuns)
         .values({ id: run.id, ...scope, requestKey, document: run })

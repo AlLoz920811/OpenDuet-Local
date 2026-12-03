@@ -368,14 +368,14 @@ test("a pending change is drawn in the conversation where the action was, and de
       />
     </QueryClientProvider>,
   );
-  await view.findByRole("region", { name: "Waiting for your approval" });
+  await view.findByRole("region", { name: "Esperando su aprobación" });
   // The film's card: what it is, where, and the person's answers under it.
-  expect(view.getByText("This needs you: Click")).toBeTruthy();
+  expect(view.getByText("Esto te necesita: Hacer clic")).toBeTruthy();
   expect(view.getByText("shop.example")).toBeTruthy();
   // Another call's line is left to its own renderer.
   expect(view.getByText("Filled in field")).toBeTruthy();
   expect(view.queryByText("Clicked on page")).toBeNull();
-  fireEvent.click(view.getByRole("button", { name: "I did it myself" }));
+  fireEvent.click(view.getByRole("button", { name: "Lo hice yo mismo." }));
   await waitFor(() =>
     expect(sent).toContainEqual({
       path: "/api/approvals/request-1/decision",
@@ -383,6 +383,33 @@ test("a pending change is drawn in the conversation where the action was, and de
       body: { decision: "handled" },
     }),
   );
+});
+
+test("saved approvals and refusals keep the tool description without a receipt", async () => {
+  const pending = inbox.requests[0]!;
+  inboxOverride = {
+    requests: [
+      { ...pending, status: "approved", decision: "allow_once" },
+      {
+        ...pending,
+        id: "request-denied",
+        status: "denied",
+        decision: "deny",
+        action: { ...pending.action, toolCallId: "denied-call" },
+      },
+    ],
+  };
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <InlineApproval toolCallId="pay-call" fallback={<p>Herramienta completada</p>} />
+      <InlineApproval toolCallId="denied-call" fallback={<p>Herramienta fallida</p>} />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(client.getQueryCache().findAll()[0]?.state.status).toBe("success"));
+  expect(view.getByText("Herramienta completada")).toBeTruthy();
+  expect(view.getByText("Herramienta fallida")).toBeTruthy();
+  expect(view.container.querySelectorAll("svg")).toHaveLength(0);
 });
 
 test("in the real transcript shape a waiting click is folded into browser activity, so its card is drawn beside the group", async () => {
@@ -432,14 +459,14 @@ test("in the real transcript shape a waiting click is folded into browser activi
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      {/* ToolActivity mounts the waiting cards beside its folded line itself. */}
+      {/* ToolActivity mounts the waiting cards beside its tool rows. */}
       <ToolActivity group={group} active={false} />
     </QueryClientProvider>,
   );
-  await view.findByRole("region", { name: "Waiting for your approval" });
+  await view.findByRole("region", { name: "Esperando su aprobación" });
   // Only the waiting call gets a card; the finished navigate does not.
   expect(
-    view.getAllByRole("region", { name: "Waiting for your approval" }),
+    view.getAllByRole("region", { name: "Esperando su aprobación" }),
   ).toHaveLength(1);
-  expect(view.getByRole("button", { name: "I did it myself" })).toBeTruthy();
+  expect(view.getByRole("button", { name: "Lo hice yo mismo." })).toBeTruthy();
 });

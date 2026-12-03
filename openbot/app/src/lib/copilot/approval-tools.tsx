@@ -5,6 +5,7 @@ import {
 } from "@copilotkit/react-core/v2";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { PROJECT_INSTRUCTIONS_TOOL } from "@openbot/shared/project-instructions";
 import { InlineApproval } from "@/components/approvals/inline-approval";
 import { tryClient } from "@/lib/client";
 import { useActiveBotHolder } from "./active-bot";
@@ -18,6 +19,8 @@ const writes = new Set([
   "computer_key",
   "computer_run_command",
   "computer_write_file",
+  // Reading guides may also initialize a new directory and its project guide.
+  PROJECT_INSTRUCTIONS_TOOL,
 ]);
 
 /**

@@ -306,6 +306,23 @@ const ANSWERED = [
   ...called("s", SEARCH, '"Results"'),
 ];
 
+test("the composer hides contextual text until the running turn closes", async () => {
+  const question: Message = { id: "q", role: "user", content: "Calcula 37 × 12." };
+  const answer: Message = { id: "a", role: "assistant", content: "37 × 12 = 444." };
+  const { view, show } = renderHeader(<Chat messages={[]} />);
+  await view.findByRole("link", { name: /^Chat de / });
+  const suggestion = () => view.container.querySelector("[data-prompt-suggestion]");
+  expect(suggestion()).toBeNull();
+  show(<Chat busy messages={[question]} />);
+  expect(suggestion()).toBeNull();
+  show(<Chat busy messages={[question, answer]} />);
+  expect(suggestion()).toBeNull();
+  show(<Chat messages={[question, answer]} />);
+  expect(suggestion()?.textContent).toContain("37 × 12 da 444");
+  show(<Chat messages={[question, answer, { id: "next", role: "user", content: "¿Y por qué?" }]} />);
+  expect(suggestion()).toBeNull();
+});
+
 describe("the pill under the orb", () => {
   test("names the running step while the Bot works, and fades out when the turn ends", async () => {
     const { view, show, pill } = renderHeader(<Chat busy messages={RUNNING} />);

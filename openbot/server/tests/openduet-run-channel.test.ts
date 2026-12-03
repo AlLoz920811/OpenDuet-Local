@@ -13,6 +13,7 @@ import {
   RUN_CHANNEL_CONTEXT,
   RUN_CHANNEL_MESSAGE_ID,
   RunChannelMiddleware,
+  withRunChannel,
   withRunChannels,
 } from "../src/openduet/run-channel";
 
@@ -57,6 +58,21 @@ const input = (threadId: string): RunAgentInput => ({
   tools: [],
   state: {},
   forwardedProps: {},
+});
+
+test("plain chat receives its folder in both harnesses without acquiring a task channel", async () => {
+  const channel: RunChannel = {
+    channelId: "channel-a", name: "renamed chat", purpose: null,
+    workspaceOnly: true, workspaceFolder: "Equipo--abc",
+  };
+  const prepared = withRunChannel(withRunChannel(input("thread"), channel), channel);
+  expect(prepared.context.filter(entry => entry.description === RUN_CHANNEL_CONTEXT)).toHaveLength(1);
+  expect(prepared.context[0]?.value).toContain("Equipo--abc");
+  expect(prepared.messages[0]?.content).toContain("Equipo--abc");
+  const agent = new ToolCallingAgent();
+  await lastValueFrom(new RunChannelMiddleware(async () => channel)
+    .run(input("thread"), agent).pipe(toArray()));
+  expect(agent.seen).toEqual([null]);
 });
 
 const kiln: RunChannel = {

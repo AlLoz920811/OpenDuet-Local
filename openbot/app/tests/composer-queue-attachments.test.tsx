@@ -11,12 +11,14 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import {
   cleanup,
   fireEvent,
-  render,
+  render as renderUI,
   type RenderResult,
   waitFor,
 } from "@testing-library/react";
 import * as ReactCoreV2 from "@copilotkit/react-core/v2";
-import { useCallback } from "react";
+import { useCallback, type ReactElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
 import { Composer } from "@/components/channels/composer/composer";
 import { ConversationView } from "@/components/channels/conversation-view";
 import type { ComposerDraft } from "@/components/channels/composer/draft";
@@ -25,6 +27,13 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "@/lib/channels/attachments";
 import { settleReactWork } from "./settle-react-work";
+
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderUI(ui, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+}
 
 /**
  * WHAT THE QUEUE DOES TO AN ATTACHMENT BEHIND SOMEBODY'S BACK, AT BOTH ENDS OF THE SAME ROW.

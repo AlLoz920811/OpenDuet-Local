@@ -5,6 +5,8 @@ import {
   stashFirstMessage,
   takeFirstMessage,
   transcriptMessages,
+  USER_STOP_ACTIVITY,
+  withStoppedTurns,
 } from "../src/components/channels/transcript-messages";
 
 /**
@@ -18,6 +20,18 @@ const REPLY: Message = {
   role: "assistant",
   content: "Thirty days, and we pay return shipping.",
 };
+
+test("each stopped turn ends with one presentation-only reply, including after a partial answer", () => {
+  const next = seedMessage("Otra consulta", "next");
+  const history = [STORED, REPLY, next];
+  const stops = new Set([STORED.id, STORED.id, next.id]);
+  const rows = withStoppedTurns(history, stops);
+  expect(rows.map((message) => message.id)).toEqual([
+    STORED.id, REPLY.id, `${USER_STOP_ACTIVITY}:${STORED.id}`, next.id, `${USER_STOP_ACTIVITY}:${next.id}`,
+  ]);
+  expect(history).toEqual([STORED, REPLY, next]);
+  expect(withStoppedTurns([next], new Set([STORED.id]))).toEqual([next]);
+});
 
 describe("transcriptMessages", () => {
   test("shows the seed while the agent has nothing", () => {

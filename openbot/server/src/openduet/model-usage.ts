@@ -33,6 +33,20 @@ const snapshot = z.object({
   unreportedResponses: count,
   actual: tokens,
   actualInMinute: tokens,
+  requestBreakdown: z
+    .object({
+      instructions: count,
+      currentTurn: count,
+      history: count,
+      toolResults: count,
+      toolSchemas: count,
+      other: count,
+      outputReserve: count,
+      inputLimit: count,
+      contextTokensSaved: count.optional(),
+      sampledAt: count,
+    })
+    .optional(),
 });
 
 /** Only the installed harness receives our token; redirects cannot forward it to a third party. */
@@ -86,6 +100,14 @@ export function createUsageReader(
                   since: model.since + offset,
                   readyAt: model.readyAt + offset,
                   cooldownUntil: model.cooldownUntil + offset,
+                  ...(model.requestBreakdown
+                    ? {
+                        requestBreakdown: {
+                          ...model.requestBreakdown,
+                          sampledAt: model.requestBreakdown.sampledAt + offset,
+                        },
+                      }
+                    : {}),
                 };
               });
               source.available = true;

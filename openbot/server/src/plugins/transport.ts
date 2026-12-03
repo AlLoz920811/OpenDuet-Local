@@ -10,9 +10,12 @@ import * as workspaceRest from "./google-workspace-rest";
 import type { ListedTool, McpCallResult } from "./mcp";
 import * as mcp from "./mcp";
 import * as outlookRest from "./outlook-rest";
+import * as oneDriveRest from "./onedrive-rest";
 import * as teamsRest from "./teams-rest";
 import * as windowsDesktop from "./windows-desktop";
 import * as blenderLocal from "./blender-local";
+import * as waveSpeed from "./wavespeed";
+import * as elevenCli from "./elevenlabs-cli";
 
 /**
  * How this deployment reaches one vendor: which protocol, from the kind `./access` resolved.
@@ -115,6 +118,10 @@ export type VendorTransport = {
       actorId?: string;
       /** The Bot the run belongs to. A routine runs as its Bot, which is never a name a model supplies. */
       botId?: string;
+      /** Server-derived scope for a sequence of calls to the same MCP connection. */
+      sessionScope?: string;
+      /** Motion Creative submits the approved WaveSpeed order and preserves HTTP rejection codes. */
+      creativeMediaNative?: true;
     },
     toolName: string,
     args: Record<string, unknown>,
@@ -134,11 +141,14 @@ export type TransportKind =
   | "excel-live"
   | "windows-desktop"
   | "blender-local"
+  | "wavespeed"
+  | "elevenlabs-cli"
   | "google-earth-engine-rest"
   | "google-cloud-cli"
   | "google-routes-rest"
   | "google-workspace-rest"
   | "outlook-rest"
+  | "onedrive-rest"
   | "teams-rest"
   | "builtin-routines"
   | "composio"
@@ -172,11 +182,14 @@ const TRANSPORTS: Record<TransportKind, VendorTransport> = {
   "excel-live": excelLive,
   "windows-desktop": windowsDesktop,
   "blender-local": blenderLocal,
+  wavespeed: waveSpeed,
+  "elevenlabs-cli": elevenCli,
   "google-earth-engine-rest": earthRest,
   "google-cloud-cli": cloudCli,
   "google-routes-rest": routesRest,
   "google-workspace-rest": workspaceRest,
   "outlook-rest": outlookRest,
+  "onedrive-rest": oneDriveRest,
   "teams-rest": teamsRest,
   "builtin-routines": builtinRoutines,
   composio,

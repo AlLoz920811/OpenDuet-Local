@@ -1,4 +1,6 @@
 import { UI_LOCALE } from "@/lib/locale";
+import { JobTimeline, TimelineRow, TranscriptMediaTurn } from "./conversation-timeline";
+import { isMediaQuote, isMediaStatus, mediaForCalls, mediaKind, type CreativeMedia, type MediaCall } from "@openbot/shared/creative-media";
 import type { ActivityMessage, Message } from "@ag-ui/core";
 import type { Attachment } from "@copilotkit/react-core/v2";
 import {
@@ -9,7 +11,10 @@ import {
   readConnectPrompt,
   SHOW_APP_ACCESS_TOOL,
 } from "@openbot/shared/connect-prompt";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { useConversation } from "@/lib/copilot/conversation";
+import { chatMediaStatus, creativeStatusOptions } from "./creative-media-card";
+import { imageAcknowledgements, imageDeliveryText, linkGeneratedImages } from "./image-delivery";
 import { motion, useReducedMotion } from "motion/react";
 import {
   memo,
@@ -23,7 +28,6 @@ import {
 } from "react";
 import { PendingApprovals } from "@/components/approvals/inline-approval";
 import { DuetIcon } from "@/components/duet/icons";
-import { Seen, TypingDots } from "@/components/duet/kit";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import {
   Dialog,
@@ -62,10 +66,8 @@ import { readFiring } from "@/lib/channels/routine-firing";
 import { readTaskBrief } from "@/lib/channels/task-brief";
 import { ReplyChips } from "@/lib/copilot/reply-chips-tool";
 import { EASE_OUT, ENTRANCE_SECONDS } from "@/lib/motion";
-import { personToolLabel, readToolName } from "@/lib/plugins/tool-name";
 import {
   asText,
-  forDisplay,
   REFUSAL_MARKER,
   toolResultDeclined,
   toolResultFailed,
@@ -74,7 +76,18 @@ import { readTeamBotConsent } from "@/lib/team-bots";
 import { cn } from "@/lib/utils";
 import { VOICE_CHAT_ACTIVITY, type VoiceChatEntry } from "@/lib/voice/archive";
 import { queryClient } from "@/query-client";
+import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
+import { EditableUserMessage, type EditMessage } from "./editable-user-message";
+import { revisionRoot } from "./message-revisions";
+import type { TurnTimes } from "./turn-times";
+import { workDuration, workSections } from "./work-sections";
 import { AgentReply } from "./agent-reply";
+import { ChatSpeakerName } from "./chat-speaker";
+import { USER_STOP_ACTIVITY, USER_STOP_REPLY } from "./transcript-messages";
+import { AgentProgressBubble, DelegationProgress, plannedDelegation } from "./agent-work-progress";
+import { ReceiptWidget } from "./workflow-widgets";
+import { readWorkflowWidget } from "@openbot/shared/workflow-widgets";
+import { DelegatedEarthMapCard } from "@/lib/copilot/earth-change-map-tool";
 import { ChatMarkdown } from "./chat-markdown";
 import { AppAccessCard } from "./app-access-card";
 import { InteractiveSurface } from "./interactive-surface";
@@ -91,6 +104,7 @@ import {
   firstDayPlan,
   firstDayWelcome,
   firstNameOf,
+  withoutFirstDayHeading,
 } from "./first-day-greeting";
 import { ReplyHoldProvider } from "./reply-hold";
 import { TeamBotConsentCard } from "./team-bot-consent";
@@ -101,10 +115,17 @@ import {
   useDrawnTool,
 } from "./tool-activity";
 import { ToolRenderBoundary } from "./tool-boundary";
-import { ToolLine } from "./tool-line";
+import { chatServiceLanguage, chatToolPlan, taskProgress } from "@/lib/plugins/chat-activity";
+import { ToolInvocation } from "./tool-invocation";
+import { isWorkflowControlTool, withoutWorkflowReferences } from "./workflow-display";
 import { VoiceChatCard } from "./voice-chat-card";
 
 type ChatTranscriptProps = {
+  tail?: ReactNode;
+  embedded?: boolean;
+  times?: TurnTimes;
+  onEdit?: EditMessage;
+  pendingCalls?: ReadonlySet<string>;
   busy?: boolean;
   /** Comma-separated `/` command names, used to tell a skill chip from a leading slash. */
   commandNames?: string;
@@ -205,19 +226,64 @@ function RestoringTranscript() {
   );
 }
 
-/**
- * The Bot has the turn and has produced nothing yet.
- *
- * THE GAP THIS FILLS IS THE WORST ONE IN THE CONVERSATION. Between pressing send and the first token
- * there was `aria-busy` and nothing else: announced to a screen reader, invisible to everybody else.
- * A person who has just asked something watches their own message sit there, and a Bot that is
- * thinking is indistinguishable from a Bot that failed silently — which this app has shipped before.
- *
- * It borrows the shimmer a running tool line uses, so "working on it" reads the same whether the
- * work is a tool call or a model that has not spoken yet.
- */
-function Thinking() {
-  return <TypingDots label="Pensando" />;
+function TurnProgress({ label }: { label: string }) {
+  return (
+    <div
+      data-slot="turn-progress"
+      data-chat-enter
+      role="status"
+    >
+      <AgentProgressBubble>{label}</AgentProgressBubble>
+    </div>
+  );
+}
+
+function progressBeforeTool(next: TranscriptItem | undefined, objective: string): string | undefined {
+  if (next?.kind === "tools")
+    return chatToolPlan(next.steps.map(({ toolCall }) => toolCall.function.name), objective);
+  if (next?.kind !== "tool") return undefined;
+  const name = next.toolCall.function.name;
+  if (["make_page", "offer_task", "start_task", "suggest_replies"].includes(name))
+    return undefined;
+  if (name === "run_multi_agent_workflow" || name === "research_public_question")
+    return plannedDelegation(next.toolCall.function.arguments, name);
+  return chatToolPlan([name], objective);
+}
+
+function isAssistantText(item: TranscriptItem | undefined): boolean {
+  return item?.kind === "text" && item.role === "assistant";
+}
+
+function transcriptProgress(items: readonly TranscriptItem[]) {
+  let objective = "";
+  let hasPlan = false;
+  let hasDelegation = false;
+  return items.map((item, index) => {
+    if (item.kind === "text" && item.role === "user") {
+      objective = item.text;
+      hasPlan = readFirstDay(objective) !== null;
+      hasDelegation = false;
+    }
+    const isDelegation = (step: TranscriptItem | undefined) =>
+      step?.kind === "tool" && (
+        step.toolCall.function.name === "run_multi_agent_workflow" ||
+        step.toolCall.function.name === "research_public_question"
+      );
+    const assistant = isAssistantText(item);
+    const next = items[index + 1];
+    const tool = assistant ? next : item;
+    const delegation = isDelegation(tool);
+    const text = progressBeforeTool(tool, objective);
+    if (text === undefined || (!assistant && isAssistantText(items[index - 1]))) return {};
+    if (delegation) {
+      const announceDelegation = !hasDelegation;
+      hasDelegation = true;
+      return assistant ? { progress: announceDelegation ? text : "" } : { announceDelegation };
+    }
+    const plan = hasPlan ? "" : text;
+    hasPlan = true;
+    return assistant ? { progress: plan } : { plan };
+  });
 }
 
 /**
@@ -368,6 +434,7 @@ function Queued({
           <Bubble
             align="end"
             className={cn(USER_BUBBLE, "opacity-60")}
+            data-dialog-pop
             variant="muted"
           >
             <BubbleContent className={BUBBLE_CONTENT}>
@@ -461,7 +528,7 @@ const FIRST_PAINT_STAGGER_COUNT = 12;
 const FIRST_PAINT_STAGGER_SECONDS = 0.04;
 
 /**
- * Decide, once per message, whether it waits its turn.
+ * Record each row's entrance when its ID first appears.
  *
  * FROZEN PER ID ON PURPOSE. `delay` is a prop on a memoised component, so a value that changed
  * between renders would break the memo that makes the streaming path cheap — and worse, a message
@@ -473,24 +540,25 @@ const FIRST_PAINT_STAGGER_SECONDS = 0.04;
  * after that is a live turn and is given no delay at all.
  */
 function createFirstPaintDelays() {
-  const decided = new Map<string, number>();
+  const decided = new Map<string, { delay: number; live: boolean }>();
   let settled = false;
 
   return {
     settle() {
       settled = true;
     },
-    delayFor(id: string, index: number, total: number): number {
+    appearanceFor(id: string, index: number, total: number, currentTurn: boolean) {
       const known = decided.get(id);
       if (known !== undefined) {
         return known;
       }
       const offset = total - FIRST_PAINT_STAGGER_COUNT;
       const place = index - Math.max(0, offset);
-      const delay =
-        settled || place < 0 ? 0 : place * FIRST_PAINT_STAGGER_SECONDS;
-      decided.set(id, delay);
-      return delay;
+      const live = settled || currentTurn;
+      const delay = live || place < 0 ? 0 : place * FIRST_PAINT_STAGGER_SECONDS;
+      const appearance = { delay, live };
+      decided.set(id, appearance);
+      return appearance;
     },
   };
 }
@@ -503,7 +571,7 @@ function createFirstPaintDelays() {
  * is not decoration on something the reader is trying to read.
  *
  * IT RUNS ONCE, ON MOUNT. `initial`/`animate` fire when this element mounts. A streaming reply
- * lives outside this wrapper so its first words can appear as soon as they arrive.
+ * uses its bubble's own entrance so its first words can appear without a stagger.
  *
  * TRANSFORM AND OPACITY ONLY, so the scroller can still measure. `MessageScroller` sizes items and
  * places its anchor and spacer from layout; a transform is composited and changes no layout box, so
@@ -616,8 +684,10 @@ function FirstDayGreeting({
   return (
     <MessageRow align="start">
       <MessageContent className="duet-face type-message text-duet-ink">
-        <p>{firstDayWelcome(firstNameOf(me?.name))}</p>
-        <p>{firstDayPlan(request)}</p>
+        <AgentProgressBubble>
+          <p>{firstDayWelcome(firstNameOf(me?.name))}</p>
+          <p>{firstDayPlan(request)}</p>
+        </AgentProgressBubble>
       </MessageContent>
     </MessageRow>
   );
@@ -775,29 +845,48 @@ function ResponsibilityFiring({
  * It is also what keeps the entrance honest — no remount means no replay of the fade.
  */
 const TranscriptMessage = memo(function TranscriptMessage({
+  id, started, onEdit, version,
+  animateReply = false,
   commandNames = "",
   delay,
+  progress,
   role,
   streaming = false,
   text,
-  seen = false,
   replay = false,
 }: {
+  id: string;
+  started?: number;
+  onEdit?: EditMessage;
+  version?: string;
+  animateReply?: boolean;
   commandNames?: string;
   delay: number;
+  progress?: string;
   role: "user" | "assistant";
   streaming?: boolean;
   text: string;
-  /** The person's newest message, which the Bot has picked up and not yet answered in words. */
-  seen?: boolean;
   /** A new execution of an already accepted task reply, never another person submission. */
   replay?: boolean;
 }) {
   if (role === "assistant") {
+    const cleanText = withoutFirstDayHeading(text);
+    const visibleText = progress ?? chatServiceLanguage(withoutWorkflowReferences(cleanText, streaming));
+    if (!visibleText) return null;
     return (
       <MessageRow align="start">
         <MessageContent>
-          <AgentReply streaming={streaming} text={text} />
+          {progress !== undefined ? (
+            <div data-slot="agent-progress">
+              <AgentProgressBubble>{visibleText}</AgentProgressBubble>
+            </div>
+          ) : (
+            <AgentReply
+              animate={animateReply}
+              streaming={streaming}
+              text={visibleText}
+            />
+          )}
         </MessageContent>
       </MessageRow>
     );
@@ -846,10 +935,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   const said = origin ? origin.text : asked;
   const invoked = splitSkillChip(said, commandNames);
 
-  return (
-    <MessageRow align="end">
-      <MessageContent>
-        <Arriving delay={delay}>
+  const bubble = (
           <Bubble align="end" className={USER_BUBBLE} variant="muted">
             <BubbleContent className={BUBBLE_CONTENT}>
               <div>
@@ -878,47 +964,21 @@ const TranscriptMessage = memo(function TranscriptMessage({
               </div>
             </BubbleContent>
           </Bubble>
-          {seen ? <Seen /> : null}
+  );
+  return (
+    <MessageRow align="end">
+      <MessageContent>
+        <Arriving delay={delay}>
+          {origin ? <><div className="mb-1 self-end"><ChatSpeakerName>Participante</ChatSpeakerName></div>{bubble}</> : (
+            <EditableUserMessage id={id} words={said} started={started} edit={onEdit} version={version}>
+              {bubble}
+            </EditableUserMessage>
+          )}
         </Arriving>
       </MessageContent>
     </MessageRow>
   );
 });
-
-/**
- * Which of the person's messages reads "Seen" (parity-spec 2.13), or null for none.
- *
- * Only their newest, and only while the Bot has not answered it in words: a message in the thread
- * has reached the Bot, so it is seen from then until a reply sits under it. Read off the thread
- * alone, so a reload mid-turn draws it again. The transcript waits for it to settle before drawing
- * it (`useSettled`), so history replaying in does not flash it under older messages.
- */
-export function seenMessageId(items: readonly TranscriptItem[]): string | null {
-  const newest = items.findLastIndex(
-    (item) =>
-      item.kind === "text" &&
-      isPersonSentMessage(item.role, item.text, item.taskInput?.replay),
-  );
-  if (newest === -1) return null;
-  const answered = items
-    .slice(newest + 1)
-    .some((item) => item.kind === "text" && item.role === "assistant");
-  return answered ? null : (items[newest]?.id ?? null);
-}
-
-/** How long "Seen" waits for the thread to hold still before it is drawn. */
-const SEEN_SETTLE_MS = 400;
-
-/** The value once it has held for `ms`; null at once when it becomes null. */
-function useSettled(value: string | null, ms: number): string | null {
-  const [settled, setSettled] = useState<string | null>(null);
-  useEffect(() => {
-    if (value === null) return;
-    const timer = window.setTimeout(() => setSettled(value), ms);
-    return () => window.clearTimeout(timer);
-  }, [value, ms]);
-  return value !== null && settled === value ? value : null;
-}
 
 /**
  * The one shape an attachment url is allowed to have, taken from the helper that builds it rather
@@ -1465,6 +1525,14 @@ const TranscriptActivity = memo(function TranscriptActivity({
   message: ActivityMessage;
 }) {
   const { renderActivityMessage } = useRenderActivityMessage();
+  if (message.activityType === USER_STOP_ACTIVITY)
+    return (
+      <MessageRow align="start" role="status">
+        <MessageContent>
+          <AgentReply text={USER_STOP_REPLY} />
+        </MessageContent>
+      </MessageRow>
+    );
   const drawn =
     message.activityType === VOICE_CHAT_ACTIVITY ? (
       <VoiceChatCard call={message.content.call as VoiceChatEntry} />
@@ -1500,16 +1568,24 @@ const TranscriptActivity = memo(function TranscriptActivity({
  * parent cannot guarantee is the classic way to make a memo boundary useless.
  */
 const TranscriptToolCall = memo(function TranscriptToolCall({
+  active,
+  announceDelegation,
   delay,
+  plan,
   toolCallId,
   name,
   args,
+  media,
   result,
 }: {
+  active: boolean;
+  announceDelegation: boolean;
+  plan?: string;
   delay: number;
   toolCallId: string;
   name: string;
   args: string;
+  media?: CreativeMedia;
   result?: string;
 }) {
   const renderToolCall = useRenderToolCall();
@@ -1542,123 +1618,57 @@ const TranscriptToolCall = memo(function TranscriptToolCall({
         }),
   });
 
+  const workflowControl = isWorkflowControlTool(name);
+  const widget = readWorkflowWidget(name, result, args);
+  const toolRow = (
+    <>
+      {drawn}
+      {widget ? <ReceiptWidget widget={widget} /> : !drawn && !workflowControl ? <ServerToolLine name={name} result={result} /> : null}
+      <PendingApprovals toolCallIds={[toolCallId]} />
+    </>
+  );
+  const failure = result !== undefined &&
+    (toolResultFailed(result, name) || toolResultDeclined(result) || asText(result).startsWith(REFUSAL_MARKER));
+  const state = waitingOnPerson ? "waiting" : failure ? "failed" :
+    result !== undefined ? "completed" : active ? "executing" : "uncertain";
+  const initiating = name === "run_multi_agent_workflow" || name === "research_public_question";
+  if (workflowControl && !initiating && !drawn && !waitingOnPerson) return null;
   return (
     <Arriving delay={delay}>
       <ToolRenderBoundary name={name}>
-        {/*
-         * A TOOL WITH NO REGISTERED RENDERER STILL HAPPENED, and since tools moved to the server
-         * that is now the ordinary case rather than the exception: MCP tools execute in the runtime
-         * and register no renderer here at all. `renderToolCall` still draws the components the app
-         * registers, and everything else lands below.
-         *
-         * What was called, shimmering until its result arrives, and then the server's own words
-         * drawn the way a Bot's prose is drawn.
-         *
-         * WITH ITS APPROVAL CARD UNDER IT while the server holds the call for the person. A run of
-         * steps gets its cards beside the folded line (`ToolActivity`); a call alone in its turn
-         * keeps this line instead, and without the card here the request waited only in Tasks.
-         * A tool the app draws itself is left alone: its own renderer decides where a card goes.
-         */}
-        {drawn ?? (
-          <>
-            <ServerToolLine
-              name={name}
-              result={result}
-              waiting={waitingOnPerson}
-            />
-            <PendingApprovals toolCallIds={[toolCallId]} />
-          </>
+        {initiating ? (
+          <DelegationProgress
+            active={active}
+            announce={announceDelegation}
+            args={args}
+            name={name}
+            result={result}
+            toolCallId={toolCallId}
+            toolRow={toolRow}
+          />
+        ) : workflowControl ? (
+          toolRow
+        ) : (
+          <div className="space-y-2">
+            {plan ? <AgentProgressBubble>{plan}</AgentProgressBubble> : null}
+            <ToolInvocation name={name} state={state} callId={toolCallId} media={media} quote={Boolean(mediaKind(name) && isMediaQuote(args,result))}>{toolRow}</ToolInvocation>
+          </div>
         )}
       </ToolRenderBoundary>
     </Arriving>
   );
 });
 
-/**
- * A tool the runtime executed, drawn for the person watching.
- *
- * Named from the reader's side: what was done, against which server, with the server's own words
- * behind a disclosure. The identifier the model was offered never reaches the screen.
- *
- * Exported for its tests, which draw it without the CopilotKit provider `TranscriptToolCall` needs.
- */
-export function ServerToolLine({
-  name,
-  result,
-  waiting = false,
-}: {
-  name: string;
-  result?: string;
-  /** Held on its approval card for the person's answer, so it is not running yet. */
-  waiting?: boolean;
-}) {
-  const running = result === undefined && !waiting;
-  // Said no on its card: nothing was done, and the line says so rather than naming it as done.
-  const declined = toolResultDeclined(result);
-  /*
-   * A refusal is not a result, and must not read like one.
-   *
-   * The server says which it is rather than the browser inferring it from the wording, because the
-   * wording is a policy message an administrator can rewrite and the first rephrasing would break
-   * any guess made here. See REFUSAL_MARKER in server/src/plugins/tools.ts.
-   */
-  const answer = result === undefined ? undefined : asText(result);
-  const refused = answer?.startsWith(REFUSAL_MARKER) ?? false;
-  const failed = !refused && !declined && toolResultFailed(result);
-  // A refused, declined or failed call is named plainly ("Send your email"), never as done; one
-  // waiting on its card says that it waits ("Waiting for your OK to send your email").
-  const named = readToolName(
-    name,
-    refused || failed || declined ? "plain" : running,
-  );
-  const label =
-    waiting && result === undefined
-      ? (personToolLabel(name, "waiting") ?? named.label)
-      : named.label;
-  const detail = named.detail;
-  /*
-   * The marker is for this component, not for the reader. Left in, a refusal reads "Blocked" in the
-   * label and then "Refused." again in the first two words of the body, which is the same fact three
-   * times over by the end of the sentence. Stripped here rather than on the server, because the
-   * server's copy is what the model is told and "Refused." in front of a reason is right for it.
-   */
-  const body = refused ? answer?.slice(REFUSAL_MARKER.length).trim() : answer;
-  // A Team Bot asking to use this person's own account draws its consent card, not the sentence.
+/** Only connection or consent actions belong below the single tool status line. */
+export function ServerToolLine({ name, result }: { name: string; result?: string }) {
+  if (result === undefined) return null;
+  const answer = asText(result);
+  const refused = answer.startsWith(REFUSAL_MARKER);
+  const body = refused ? answer.slice(REFUSAL_MARKER.length).trim() : answer;
   const consent = refused ? readTeamBotConsent(body) : null;
   if (consent) return <TeamBotConsentCard {...consent} />;
-  /*
-   * An app this call could not use draws a card with the step that fixes it, not the name of a
-   * screen: a refusal carrying the marker, or the answer of the one tool whose whole job is to put
-   * that card on screen. Only that tool's ordinary answer is read for a marker — any other result
-   * is somebody else's text, and a card must not be conjured out of it.
-   */
-  const card = refused
-    ? readConnectPrompt(body)
-    : name === SHOW_APP_ACCESS_TOOL
-      ? readConnectPrompt(answer)
-      : null;
-  if (card) return <AppAccessCard prompt={card} />;
-  /*
-   * THAT TOOL'S OTHER ANSWERS ARE FOR THE MODEL. An app nobody can name comes back as plain text
-   * telling the Bot to say so plainly and not to browse to it — an instruction, which read by the
-   * person looks like the Bot being told off in front of them. The line still says the check
-   * happened; the Bot's own reply says what it found.
-   */
-  const shown = name === SHOW_APP_ACCESS_TOOL ? undefined : body;
-  return (
-    <ToolLine
-      {...(detail ? { detail } : {})}
-      label={label}
-      refused={refused}
-      failed={failed}
-      declined={declined}
-      running={running}
-    >
-      {shown ? (
-        <ChatMarkdown text={forDisplay(shown)} streaming={running} />
-      ) : null}
-    </ToolLine>
-  );
+  const card = refused || name === SHOW_APP_ACCESS_TOOL ? readConnectPrompt(body) : null;
+  return card ? <AppAccessCard prompt={card} /> : null;
 }
 
 /**
@@ -1829,15 +1839,21 @@ export function ChatTranscript({
   busy = false,
   commandNames = "",
   messages,
+  times, onEdit, pendingCalls,
   onRemoveQueued,
   queued = EMPTY_QUEUE,
   restoring = false,
   stopped,
   lead,
+  tail, embedded = false,
   contentClassName,
   folded = false,
 }: ChatTranscriptProps) {
   const isDrawn = useDrawnTool();
+  const jobTimeline = useContext(JobTimeline);
+  useLayoutEffect(() => {
+    if (messages.length) jobTimeline?.remember?.(messages.slice());
+  });
   /*
    * NOT MEMOISED, AND THAT IS DELIBERATE. `useMemo` keyed on `messages` looks obviously right and
    * silently broke the transcript: the agent hands back the SAME array and mutates it, so the
@@ -1848,9 +1864,10 @@ export function ChatTranscript({
    * cost was markdown parsing and chart SVGs, and those are skipped by the memoised children below,
    * which is where the 25x came from. This runs per render and is not worth guarding.
    */
-  const thread = folded
-    ? []
-    : groupToolSteps(repliesLast(toVisibleChatItems(messages)), isDrawn);
+  const visible = folded ? [] : repliesLast(toVisibleChatItems(messages));
+  const thread = jobTimeline
+    ? visible.flatMap(item => groupToolSteps([item], isDrawn))
+    : groupToolSteps(visible, isDrawn);
   /*
    * The first day's answer and its two replies. The replies only once the run has ended, while
    * nothing the person said or parked comes after it, and only on a first day that read mail: they
@@ -1866,7 +1883,7 @@ export function ChatTranscript({
    * not their bubble, and the Bot speaks first: what the person finds is its reply and the brief's
    * card (shared/morning-brief.ts). Taken out here rather than in `toVisibleChatItems`, where a new
    * channel's hello is dropped, so the turn it starts keeps its start for `firstDayOf` above and for
-   * the grouping before it; everything below (rows, "Seen", the scroll anchors, the Thinking line)
+   * the grouping before it; everything below (rows, the scroll anchors, the Thinking line)
    * reads the thread without it.
    */
   const items = thread.filter(
@@ -1877,12 +1894,61 @@ export function ChatTranscript({
         readMorningBrief(item.text) !== null
       ),
   );
+  const firstRequest = items.find(item => item.kind === "text" && item.role === "user" || item.kind === "attachments")?.id;
+  const turns: { id: string; start: number; rows: TranscriptItem[]; delegated: boolean }[] = [];
+  for (const [index, item] of items.entries()) {
+    const prompt = item.kind === "attachments" ? item.id.replace(/:attachments$/, "")
+      : item.kind === "text" && item.role === "user" ? item.id : undefined;
+    let turn = turns.at(-1);
+    if (!turn || (prompt && prompt !== turn.id)) {
+      turn = { id: prompt ?? item.id, start: index, rows: [], delegated: false };
+      turns.push(turn);
+    }
+    turn.rows.push(item);
+    if (item.kind === "tool" && item.toolCall.function.name === "run_multi_agent_workflow") turn.delegated = true;
+  }
   const firstDayReplies =
     firstDay?.mail === true &&
     firstDay.answer.size > 0 &&
     !firstDay.replied &&
     !busy &&
     queued.length === 0;
+  const progress = transcriptProgress(items);
+  const mediaCalls: MediaCall[] = [];
+  for (const item of items) {
+    const steps = item.kind === "tools" ? item.steps : item.kind === "tool" ? [item] : [];
+    for (const {toolCall,result} of steps) {
+      const {name,arguments:args} = toolCall.function;
+      if (mediaKind(name) || isMediaStatus(name)) mediaCalls.push({id:toolCall.id,name,args,result});
+    }
+  }
+  const mediaCards = mediaForCalls(mediaCalls);
+  const chat = useConversation();
+  const acknowledgements = imageAcknowledgements(items, mediaCards);
+  const jobUrl = (call: string, id?: string) => chat?.threadId && id
+    ? chatMediaStatus(chat.threadId, call, chat.authorRole).replace("{job}", encodeURIComponent(id)) : undefined;
+  const endpoints = new Set<string>();
+  for (const calls of acknowledgements.values()) for (const {call, assets} of calls) for (const asset of assets) {
+    const endpoint = jobUrl(call, asset.id);
+    if (endpoint && !asset.url && !asset.failed) endpoints.add(endpoint);
+  }
+  const urls = [...endpoints];
+  const statuses = useQueries({ queries: urls.map(url => creativeStatusOptions(url)) });
+  const updates = new Map(urls.map((url, i) => [url, statuses[i]?.data]));
+  const imageReplies = new Map([...acknowledgements].map(([message, calls]) => [message, imageDeliveryText(
+    calls.flatMap(({call, assets}) => assets.length ? assets.map(asset => {
+      const endpoint = jobUrl(call, asset.id);
+      return (endpoint && updates.get(endpoint)) || asset;
+    }) : [undefined]),
+  )]));
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const { headers, owners } = workSections(thread, busy, isDrawn, pendingCalls ?? new Set(), (words, replay) =>
+    isPersonSentMessage("user", words, replay) && readFirstDay(words) === null);
+  const revisions = new Map<string, string>();
+  for (const row of items) {
+    const root = row.kind === "text" && row.role === "user" && revisionRoot(row.id);
+    if (root) revisions.set(root, row.id);
+  }
 
   /*
    * ONLY WHILE THERE IS NOTHING ELSE TO LOOK AT. Once a reply starts streaming, or a tool line
@@ -1904,6 +1970,13 @@ export function ChatTranscript({
        * the Thinking indicator.
        */
       lastItem?.kind === "attachments");
+  const waitingAfterTools =
+    busy &&
+    ((lastItem?.kind === "tool" && lastItem.result !== undefined) ||
+      (lastItem?.kind === "tools" &&
+        lastItem.steps.every((step) => step.result !== undefined)));
+  const latestRequest = items.findLast((item) => item.kind === "text" && item.role === "user");
+  const isFirstDayRequest = latestRequest?.kind === "text" && readFirstDay(latestRequest.text) !== null;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -1922,7 +1995,7 @@ export function ChatTranscript({
          */
         item.kind === "attachments",
     )?.id ?? null;
-  useSmoothSendScroll(viewportRef, newestUserMessageId);
+  useSmoothSendScroll(viewportRef, tail == null && !embedded ? newestUserMessageId : null);
   /*
    * NO FOLLOWING THE BOTTOM WHILE A MORNING BRIEF ARRIVES. The scroller holds the brief's row at the
    * top (`anchorRowIds`), but it lets go of a held turn the moment that turn outgrows the pane: its
@@ -1941,9 +2014,10 @@ export function ChatTranscript({
     ? items.findIndex((item) => item.id === newestUserMessageId)
     : -1;
 
-  /* One rule for both kinds of row — see `anchorRowIds`, which is where it is written down. */
-  const anchorRows = anchorRowIds(items, thread);
-  const seenId = useSettled(seenMessageId(items), SEEN_SETTLE_MS);
+  // The main chat appends personal jobs after its original thread. When one job
+  // replaces another in the history window, an old thread anchor would pull the
+  // viewport back to that question, overriding the newly submitted interaction.
+  const anchorRows = tail == null && !embedded ? anchorRowIds(items, thread) : new Set<string>();
 
   /*
    * One decider per mounted transcript, so opening a different channel starts the cascade over and
@@ -1971,18 +2045,18 @@ export function ChatTranscript({
 
   return (
     <MessageScrollerProvider
-      autoScroll={!folded && !briefArriving}
+      autoScroll={!embedded && !folded && !briefArriving}
       scrollPreviousItemPeek={48}
     >
-      <MessageScroller>
-        <MessageScrollerViewport ref={viewportRef}>
+      <MessageScroller className={embedded ? "h-auto overflow-visible" : undefined}>
+        <MessageScrollerViewport className={embedded ? "h-auto overflow-visible" : undefined} ref={viewportRef}>
           <MessageScrollerContent
             aria-busy={busy}
             className={cn(
               "mx-auto w-full max-w-2xl px-4 py-6",
               contentClassName,
             )}
-            spacerClassName="order-2"
+            spacerClassName={embedded ? "hidden" : "order-2"}
           >
             {/*
              * DRAWN LAST, WRITTEN FIRST, AND THE SCROLLER IS WHY. Three reviewers have now arrived
@@ -2034,21 +2108,28 @@ export function ChatTranscript({
              */}
             <div className="contents [&>*]:order-1">
               {folded ? null : stopped ? (
-                <Stopped reason={stopped} />
-              ) : waitingOnFirstToken ? (
-                <Thinking />
+                <TimelineRow id={`stopped:${newestUserMessageId}`}><Stopped reason={stopped} /></TimelineRow>
+              ) : (waitingOnFirstToken && !isFirstDayRequest) || waitingAfterTools ? (
+                <TimelineRow id={`waiting:${newestUserMessageId}:${waitingAfterTools ? "answer" : "start"}`}><TurnProgress
+                  label={
+                    waitingOnFirstToken
+                      ? (latestRequest?.kind === "text"
+                          ? taskProgress(latestRequest.text)
+                          : undefined) ?? "Voy a revisar tu solicitud."
+                      : "Estoy preparando mi respuesta."
+                  }
+                /></TimelineRow>
               ) : null}
               {(folded ? EMPTY_QUEUE : queued).map((message) => (
-                <Queued
+                <TimelineRow key={message.id} id={`queued:${message.id}`}><Queued
                   attachments={message.attachments}
-                  key={message.id}
                   onRemove={
                     onRemoveQueued
                       ? () => onRemoveQueued(message.id)
                       : undefined
                   }
                   text={message.text}
-                />
+                /></TimelineRow>
               ))}
             </div>
             {/*
@@ -2064,33 +2145,86 @@ export function ChatTranscript({
             {items.length === 0 && restoring && !folded ? (
               <RestoringTranscript />
             ) : null}
-            {items.map((item, index) =>
-              item.kind === "tools" ? (
+            {turns.map(turn => <TranscriptMediaTurn key={turn.id}>{turn.rows.map((item, offset) => {
+              const index = turn.start + offset;
+              const appearance = delays.appearanceFor(
+                item.id, index, items.length, busy && !restoring && turnStart >= 0 && index >= turnStart,
+              );
+              const rowProps = {
+                messageId: item.id,
+                scrollAnchor: anchorRows.has(item.id),
+                "data-chat-enter": appearance.live || undefined,
+              };
+              const head = headers.get(item.id);
+              const owner = owners.get(item.id);
+              const reply = item.kind === "text" ? imageReplies.get(item.id) ?? item.text : undefined;
+              const creativeDelivery = item.kind === "text" && item.role === "assistant" && turn.delegated &&
+                (/!\[Imagen generada\]\(\/api\/attachments\/[a-f\d-]{36}\)/i.test(reply ?? "") ||
+                  /\/api\/multi-agent\/[a-f\d-]{36}\/(?:video\/[\w-]+\.mp4|avatar\.mp4)/i.test(reply ?? ""));
+              const timing = head && times?.[head.prompt];
+              const duration = timing?.ended !== undefined ? workDuration(timing.ended - timing.started) : null;
+              const title = duration ? `Trabajé durante ${duration}` : "Actividad del turno";
+              const hasWork = Boolean(head?.steps.length);
+              const isExpanded = (prompt: string) => jobTimeline ? !expanded.has(prompt) : expanded.has(prompt);
+              const open = head && isExpanded(head.prompt);
+              const disclosure = head && (hasWork || duration) ? (
+                <MessageScrollerItem messageId={`work:${head.prompt}`}>
+                  {hasWork ? <button type="button" data-slot="work-summary" aria-expanded={open} onClick={() =>
+                    setExpanded((previous) => {
+                      const next = new Set(previous);
+                      if (next.has(head.prompt)) next.delete(head.prompt); else next.add(head.prompt);
+                      return next;
+                    })
+                  } className="inline-flex min-h-8 items-center gap-1.5 rounded text-sm text-duet-ink-2 hover:text-duet-ink focus-visible:ring-2 focus-visible:ring-duet-accent">
+                    {title}{open ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+                  </button> : <p data-slot="work-summary" className="text-sm text-duet-ink-2">{title}</p>}
+                </MessageScrollerItem>
+              ) : null;
+              if (owner && !isExpanded(owner)) {
+                const tool = item.kind === "tool" ? item.toolCall : undefined;
+                const delegated = tool?.function.name === "run_multi_agent_workflow" || tool?.function.name === "research_public_question";
+                const widget = tool && item.kind === "tool" && readWorkflowWidget(tool.function.name, item.result, tool.function.arguments);
+                return <TimelineRow key={item.id} id={item.id}>{disclosure}
+                  {delegated && item.kind === "tool" && tool && <DelegationProgress name={tool.function.name} args={tool.function.arguments} result={item.result} toolCallId={tool.id}
+                    active={false} announce={false} toolRow={null} mediaOnly />}
+                  {delegated && item.kind === "tool" && <DelegatedEarthMapCard result={item.result} />}
+                  {widget && <ReceiptWidget widget={widget} />}
+                </TimelineRow>;
+              }
+              return <TimelineRow key={item.id} id={item.id} first={item.id === firstRequest}
+                tail={creativeDelivery ? "conclusion" : undefined}
+                at={item.kind === "text" && item.role === "user" ? times?.[item.id]?.started : undefined}>{disclosure}{item.kind === "tools" ? (
                 <MessageScrollerItem
-                  key={item.id}
-                  messageId={item.id}
-                  scrollAnchor={anchorRows.has(item.id)}
+                  {...rowProps}
                 >
                   <Arriving
-                    delay={delays.delayFor(item.id, index, items.length)}
+                    delay={appearance.delay}
                   >
                     <ToolActivity
                       group={item}
                       active={busy && index === items.length - 1}
+                      plan={progress[index]?.plan}
                     />
                   </Arriving>
                 </MessageScrollerItem>
               ) : item.kind === "tool" ? (
                 <MessageScrollerItem
-                  key={item.id}
-                  messageId={item.id}
-                  scrollAnchor={anchorRows.has(item.id)}
+                  className={
+                    isWorkflowControlTool(item.toolCall.function.name)
+                      ? "empty:hidden [&:has(>[data-slot=message-arriving]:empty)]:hidden"
+                      : undefined
+                  }
+                  {...rowProps}
                 >
                   <ReplyHoldProvider value={busy && index > turnStart}>
                     <TranscriptToolCall
+                      active={busy && index > turnStart}
+                      announceDelegation={progress[index]?.announceDelegation === true}
+                      plan={progress[index]?.plan}
                       args={item.toolCall.function.arguments}
-                      delay={delays.delayFor(item.id, index, items.length)}
+                      delay={appearance.delay}
                       name={item.toolCall.function.name}
+                      media={mediaCards.get(item.toolCall.id)}
                       result={item.result}
                       toolCallId={item.toolCall.id}
                     />
@@ -2098,44 +2232,47 @@ export function ChatTranscript({
                 </MessageScrollerItem>
               ) : item.kind === "activity" ? (
                 <MessageScrollerItem
-                  key={item.id}
-                  messageId={item.id}
-                  scrollAnchor={anchorRows.has(item.id)}
+                  {...rowProps}
                 >
                   <TranscriptActivity
-                    delay={delays.delayFor(item.id, index, items.length)}
+                    delay={appearance.delay}
                     message={item.message}
                   />
                 </MessageScrollerItem>
-              ) : item.kind === "text" ? (
+              ) : item.kind === "text" && progress[index]?.progress === "" ? null : item.kind === "text" ? (
                 <MessageScrollerItem
-                  key={item.id}
-                  messageId={item.id}
-                  scrollAnchor={anchorRows.has(item.id)}
+                  {...rowProps}
                 >
                   <TranscriptMessage
+                    id={item.id}
+                    started={times?.[item.id]?.started}
+                    onEdit={onEdit}
+                    version={revisions.has(revisionRoot(item.id) ?? item.id)
+                      ? revisions.get(revisionRoot(item.id) ?? item.id) === item.id ? "Editado" : "Versión anterior" : undefined}
+                    animateReply={
+                      item.role === "assistant" &&
+                      appearance.live
+                    }
                     commandNames={commandNames}
-                    delay={delays.delayFor(item.id, index, items.length)}
+                    progress={progress[index]?.progress}
+                    delay={appearance.delay}
                     role={item.role}
                     replay={item.taskInput?.replay}
-                    seen={item.id === seenId}
                     streaming={
                       busy &&
                       index === items.length - 1 &&
                       item.role === "assistant"
                     }
-                    text={item.text}
+                    text={creativeDelivery ? linkGeneratedImages(reply!) : reply!}
                   />
                 </MessageScrollerItem>
               ) : item.kind === "attachments" ? (
                 <MessageScrollerItem
-                  key={item.id}
-                  messageId={item.id}
-                  scrollAnchor={anchorRows.has(item.id)}
+                  {...rowProps}
                 >
                   <TranscriptAttachments
                     attachments={item.attachments}
-                    delay={delays.delayFor(item.id, index, items.length)}
+                    delay={appearance.delay}
                   />
                 </MessageScrollerItem>
               ) : (
@@ -2143,17 +2280,18 @@ export function ChatTranscript({
                 // `never` here, so a future addition to `VisibleChatItem` fails to typecheck at
                 // this call instead of silently falling into this branch and rendering nothing.
                 assertNever(item)
-              ),
-            )}
+              )}</TimelineRow>;
+            })}</TranscriptMediaTurn>)}
             {firstDayReplies ? (
-              <MessageScrollerItem messageId="first-day-replies">
+              <TimelineRow id="first-day-replies"><MessageScrollerItem messageId="first-day-replies">
                 <FirstDayReplies />
-              </MessageScrollerItem>
+              </MessageScrollerItem></TimelineRow>
             ) : null}
+            {tail}
           </MessageScrollerContent>
         </MessageScrollerViewport>
         {/* A floating disc, like the shell's own controls. */}
-        <MessageScrollerButton className="size-11 rounded-full border-0 bg-duet-card text-duet-ink shadow-duet-float hover:bg-duet-card hover:text-duet-ink data-[direction=end]:bottom-[calc(var(--duet-dock,0px)+16px)]" />
+        {!embedded && <MessageScrollerButton className="size-11 rounded-full border-0 bg-duet-card text-duet-ink shadow-duet-float hover:bg-duet-card hover:text-duet-ink data-[direction=end]:bottom-[calc(var(--duet-dock,0px)+16px)]" />}
         <ScrollNewestQueuedIntoView newest={queued.at(-1)?.id ?? null} />
       </MessageScroller>
     </MessageScrollerProvider>

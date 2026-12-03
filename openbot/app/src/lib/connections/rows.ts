@@ -19,6 +19,7 @@ export type ConnectionState =
   | "needs_reconnect"
   /** The organisation's account: nothing for the person to connect. */
   | "team"
+  | "setup_required"
   /** Not connected yet. */
   | "available";
 
@@ -52,7 +53,7 @@ export function isBrokeredGithub(
 }
 
 export const IDENTITY_SUMMARIES = {
-  github: `Permite a ${appConfig.brand.productName} identificarte en GitHub para que los eventos de tus repositorios puedan iniciar tareas de tus asistentes.`,
+  github: `Vincula tu cuenta de GitHub con ${appConfig.brand.productName} para consultar los repositorios que autorices.`,
   slack: `Permite a ${appConfig.brand.productName} identificarte cuando envías mensajes desde Slack.`,
 } as const;
 
@@ -69,11 +70,13 @@ export function connectionRows(input: {
   connected: ReadonlySet<string>;
   links: LinkedAccount[];
   providers: IdentityProviders | undefined;
+  showGithubSetup?: boolean;
 }): ConnectionRow[] {
   const identity = (["github", "slack"] as const).flatMap(
     (provider): ConnectionRow[] => {
       const link = input.links.find((entry) => entry.provider === provider);
-      if (!link && !input.providers?.[provider]) return [];
+      const githubSetup = provider === "github" && input.showGithubSetup && input.providers?.github === false;
+      if (!link && !input.providers?.[provider] && !githubSetup) return [];
       return [
         {
           key: provider,
@@ -82,7 +85,7 @@ export function connectionRows(input: {
             ? `@${link.handle}`
             : IDENTITY_SUMMARIES[provider],
           state: !link
-            ? "available"
+            ? githubSetup ? "setup_required" : "available"
             : link.status === "needs_reconnect"
               ? "needs_reconnect"
               : "connected",
@@ -133,6 +136,6 @@ export function connectionRows(input: {
    * What is already in use first, so the list opens on what a person has rather than on everything
    * they could add. Stable within each half: the order above, which keeps apps before accounts.
    */
-  const inUse = (row: ConnectionRow) => row.state !== "available";
+  const inUse = (row: ConnectionRow) => row.state !== "available" && row.state !== "setup_required";
   return [...rows.filter(inUse), ...rows.filter((row) => !inUse(row))];
 }

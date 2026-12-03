@@ -6,6 +6,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  Link,
   Outlet,
   RouterProvider,
   useNavigate,
@@ -30,7 +31,7 @@ import {
   PageSheetHost,
   useCloseSheet,
 } from "@/components/duet/page-sheet";
-import { MakeScreen } from "@/components/shell/make-screen";
+import { PageCard } from "@/components/duet/page-card";
 import { agentKeys } from "@/lib/agents/queries";
 import { ConversationPageCard } from "@/lib/copilot/page-card-tool";
 import type { PageSummary } from "@/lib/pages/queries";
@@ -159,7 +160,9 @@ function app() {
     path: "/make",
     component: () => (
       <>
-        <MakeScreen />
+        <PageCard page={deck} size="grid" link={(props) => (
+          <Link {...props} to="/make/$pageId" params={{ pageId: deck.id }} />
+        )} />
         <Outlet />
       </>
     ),
@@ -255,7 +258,7 @@ test("the card grows into its sheet, the sheet takes over, and closing shrinks i
   expect(router.state.location.pathname).toBe("/make/deck");
 
   // Closing runs it back to the card, then the sheet is gone and nothing is left behind.
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Volver" }));
   await waitFor(() => expect(ghost("close") === null).toBe(false));
   expect(sheet.querySelector("[data-morph-hidden]") === null).toBe(false);
   await expectTravel(ghost("close")!, SHEET, CARD);
@@ -282,7 +285,7 @@ test("with reduced motion the sheet fades in and out, with no stand-in", async (
   expect(document.querySelector("[data-morph]") === null).toBe(true);
   expect(sheet.querySelector("[data-morph-hidden]") === null).toBe(true);
 
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Volver" }));
   // It fades: the veil goes clear, then the sheet is gone.
   await waitFor(() => expect(sheet.getAttribute("data-closing")).toBe("true"));
   expect(sheet.className).toContain("opacity-0");
@@ -303,7 +306,7 @@ test("with no card on screen to come from, the sheet fades", async () => {
   );
   const sheet = await view.findByRole("dialog", { name: "Hearth & Co orders" });
   expect(document.querySelector("[data-morph]") === null).toBe(true);
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Volver" }));
   await waitFor(() => expect(sheet.getAttribute("data-closing")).toBe("true"));
 });
 
@@ -355,7 +358,7 @@ test("in Chat the card grows into the sheet over the conversation, and closing r
     { timeout: 2_000 },
   );
   expect(measured.getBoundingClientRect()).toMatchObject(SHEET);
-  fireEvent.click(within(sheet).getByRole("button", { name: "Back" }));
+  fireEvent.click(within(sheet).getByRole("button", { name: "Volver" }));
   await waitFor(() => expect(ghost("close") === null).toBe(false));
   await expectTravel(ghost("close")!, SHEET, CARD);
   await waitFor(

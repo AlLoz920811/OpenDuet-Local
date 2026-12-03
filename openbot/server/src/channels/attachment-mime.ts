@@ -165,6 +165,19 @@ export function sniffMimeType(bytes: Uint8Array, claimed: string): string {
    * idempotent.
    */
   const normalizedClaim = mediaTypeOf(claimed);
+  if (["video/mp4", "audio/mpeg", "audio/wav"].includes(normalizedClaim)) {
+    const header = Buffer.from(bytes.subarray(0, 64));
+    const ascii = (from: number, to: number) => header.toString("ascii", from, to);
+    if (normalizedClaim === "video/mp4" && header.length >= 16 &&
+        ascii(4, 8) === "ftyp" && /^(?:isom|iso[2-9]|mp4[12]|avc1|dash|MSNV)$/.test(ascii(8, 12)))
+      return normalizedClaim;
+    if (normalizedClaim === "audio/wav" && header.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE")
+      return normalizedClaim;
+    if (normalizedClaim === "audio/mpeg" && header.length >= 10 &&
+        (ascii(0, 3) === "ID3" || (header[0] === 0xff && (header[1]! & 0xe0) === 0xe0)))
+      return normalizedClaim;
+    return "application/octet-stream";
+  }
 
   /*
    * A text claim this app accepts is corroborated the only way text can be:

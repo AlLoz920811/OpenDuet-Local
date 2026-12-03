@@ -4,13 +4,19 @@ import {
 } from "@openbot/shared/earth-change-map";
 import { z } from "zod";
 import { openDuetModels } from "../model-selection";
-import { motionModels, motionRoles } from "./motion";
+import { isMotionRole, motionModels, motionRoles } from "./motion";
+import { creativeMediaRequest, creativeMediaTool, creativeRoles } from "../../plugins/creative-media-models";
+import type { MotionModelTier } from "./models";
+import type { WorkContext } from "./work-context";
 import type { PendingClaim } from "./pending-claims";
 import type { PendingResearchReview } from "./pending-research-review";
+import { isScoutRole, scoutModels, scoutRoles } from "./scout";
 
 export const roles = [
   "architect",
   "developer",
+  "testing",
+  "software_qa",
   "researcher",
   "geospatial",
   "azure",
@@ -18,10 +24,15 @@ export const roles = [
   "visual",
   "memory",
   "productivity",
+  ...scoutRoles,
   ...motionRoles,
 ] as const;
 export type AgentRole = (typeof roles)[number];
-export const agentModels = {
+const softwareQualityModels = {
+  testing: { model: "gemini-4-neon", effort: "high" },
+  software_qa: { model: "gemini-4-neon", effort: "medium" },
+} as const;
+export const legacyAgentModels = {
   orchestrator: { model: openDuetModels.sol, effort: "medium" },
   architect: { model: openDuetModels.astra, effort: "high" },
   developer: { model: openDuetModels.sol, effort: "high" },
@@ -33,8 +44,80 @@ export const agentModels = {
   memory: { model: "gpt-6-luna", effort: "low" },
   productivity: { model: openDuetModels.sol, effort: "medium" },
   evaluator: { model: openDuetModels.sol, effort: "high" },
+  ...softwareQualityModels,
+  ...scoutModels,
   ...motionModels,
 } as const;
+
+export const gemini4AgentModels = {
+  orchestrator: { model: "gemini-4-neon", effort: "medium" },
+  architect: { model: "gemini-4-carbon", effort: "high" },
+  developer: { model: "gemini-4-neon", effort: "high" },
+  researcher: { model: "gemini-4-argon", effort: "medium" },
+  geospatial: { model: "gemini-4-hydrogen", effort: "low" },
+  azure: { model: "gemini-4-neon", effort: "high" },
+  operator: { model: "gemini-4-hydrogen", effort: "medium" },
+  visual: { model: "gemini-4-neon", effort: "medium" },
+  memory: { model: "gemini-4-hydrogen", effort: "low" },
+  productivity: { model: "gemini-4-hydrogen", effort: "medium" },
+  evaluator: { model: "gemini-4-argon", effort: "medium" },
+  ...softwareQualityModels,
+  ...scoutModels,
+  director: { model: "gemini-4-argon", effort: "high" },
+  guionista: { model: "gemini-4-argon", effort: "medium" },
+  artista: { model: "gemini-4-neon", effort: "medium" },
+  modelador: { model: "gemini-4-neon", effort: "high" },
+  tecnico_render: { model: "gemini-4-hydrogen", effort: "medium" },
+  animador: { model: "gemini-4-neon", effort: "medium" },
+  optimizador: { model: "gemini-4-neon", effort: "medium" },
+  programador: { model: "gemini-4-neon", effort: "high" },
+  disenador: { model: "gemini-4-neon", effort: "medium" },
+  auditor: { model: "gemini-4-carbon", effort: "high" },
+  publicador: { model: "gemini-4-hydrogen", effort: "medium" },
+  auxiliar: { model: "gemini-4-hydrogen", effort: "low" },
+} as const satisfies Record<keyof typeof legacyAgentModels, AgentModel>;
+
+type AgentModel = { model: string; effort: string };
+export const gemini4Enabled = process.env.OPENDUET_AGENT_STACK === "gemini4";
+export const gemini4DirectChat = { model: "gemini-4-hydrogen", effort: "low" } as const;
+export const agentModels: Record<keyof typeof legacyAgentModels, AgentModel> =
+  gemini4Enabled ? gemini4AgentModels : {
+    ...legacyAgentModels,
+    ...Object.fromEntries(motionRoles.map(role => [role, gemini4AgentModels[role]])),
+  };
+export const isVertexModel = (model: string) =>
+  /^gemini-(?:4-(?:neon|carbon|argon|hydrogen)|3\.8-flash)$/.test(model);
+export const agentModelRef = (model: string) =>
+  `${isVertexModel(model) ? "vertex" : "openai"}/${model}`;
+
+export function specialistModel(task: Pick<TaskState, "role" | "checkpoint" | "objective" | "dependsOn" | "acceptance">): AgentModel {
+  if (task.checkpoint?.model) return task.checkpoint.model;
+  if (task.checkpoint?.steps || task.checkpoint?.calls.length)
+    return legacyAgentModels[task.role];
+  const config = agentModels[task.role];
+  if (task.role === "programador" &&
+      (task.dependsOn.length >= 2 || task.acceptance.length >= 4 || task.objective.length >= 1600))
+    return { ...config, effort: "xhigh" };
+  return config;
+}
+
+export function evaluationModel(task: Pick<TaskState, "role" | "checkpoint" | "objective" | "dependsOn" | "acceptance">): AgentModel {
+  if (isScoutRole(task.role)) {
+    const complex = task.role === "scout_verifier" || task.dependsOn.length > 1 ||
+      /ambigu|contradic|conflic/i.test(task.objective);
+    return { model: complex ? "gpt-6.2-astra" : "gpt-6.2-sol", effort: "high" };
+  }
+  const standard = isMotionRole(task.role) ? gemini4AgentModels.evaluator : agentModels.evaluator;
+  if (!gemini4Enabled && !isMotionRole(task.role)) return standard;
+  const writer = specialistModel(task).model;
+  const difficult = task.acceptance.length >= 4 || task.dependsOn.length >= 2 ||
+    task.role === "architect" || task.role === "auditor";
+  if (writer === "gemini-4-argon" || difficult)
+    return writer === "gemini-4-carbon"
+      ? { model: "gemini-4-neon", effort: "high" }
+      : { model: "gemini-4-carbon", effort: "high" };
+  return standard;
+}
 
 const checkSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("json_object") }),
@@ -56,6 +139,7 @@ export const taskSchema = z.strictObject({
   objective: z.string().trim().min(1).max(4000),
   acceptance: z.array(z.string().trim().min(1).max(400)).max(6),
   checks: z.array(checkSchema).max(6).nullish(),
+  creativeMedia: creativeMediaRequest.nullish().describe("A creative media order. Use with motion_creative_media and the matching Motion Creative specialist."),
   dependsOn: z.array(z.string()).max(15),
   requiredTools: z
     .array(
@@ -81,6 +165,11 @@ export const planSchema = z
     const fail = (message: string) => ctx.addIssue({ code: "custom", message });
     if (ids.size !== plan.tasks.length) fail("Task ids must be unique.");
     for (const task of plan.tasks) {
+      if (task.creativeMedia && (creativeRoles[task.creativeMedia.kind] !== task.role ||
+          task.requiredTools?.length !== 1 || task.requiredTools[0] !== creativeMediaTool))
+        fail("A creative media order requires its matching specialist and motion_creative_media.");
+      if (!task.creativeMedia && task.requiredTools?.includes(creativeMediaTool))
+        fail("motion_creative_media requires the structured creativeMedia order.");
       if (!task.acceptance.length && !task.checks?.length)
         fail(
           "Each task requires an acceptance criterion or a deterministic check.",
@@ -109,6 +198,7 @@ export type Outcome = {
   sources?: { title: string; url: string }[];
 };
 export type Verdict = {
+  model?: string;
   accepted: boolean;
   feedback: string;
   pendingClaims?: PendingClaim[];
@@ -120,15 +210,26 @@ export type ToolCall = {
   state: "pending" | "executing" | "completed" | "waiting" | "uncertain";
   result?: string;
   resumedFromApprovalWait?: boolean;
+  /** Consumed approval whose explicit pre-dispatch rejection allowed a fresh approval. */
+  rejectedApprovalId?: string;
+  /** Persisted before local video QA, including when that attempt ultimately fails. */
+  verificationRevisions?: number[];
   reusedFromCallId?: string;
 };
 export type Checkpoint = {
+  model?: AgentModel;
+  executedModel?: string;
+  modelProviderIndex?: number;
+  carriedToolCallIds?: string[];
+  workContext?: WorkContext;
   input: Record<string, unknown>[];
   calls: ToolCall[];
   steps: number;
   final?: string;
 };
 export type TaskState = Task & {
+  /** Set by the server only after the person approves one browser observation. */
+  singleBrowserInspection?: true;
   status:
     | "pending"
     | "running"
@@ -141,22 +242,35 @@ export type TaskState = Task & {
   checkpoint?: Checkpoint;
   outcome?: Outcome;
   verdict?: Verdict;
+  /** Persisted before dispatch so restarting a workflow never sends a second consultation. */
+  consultation?: {
+    model: string;
+    status: "requested" | "completed" | "blocked" | "unavailable";
+  };
   /** Completed maintenance review, retained beyond the rolling workflow event log. */
   savedEvidenceReview?: {
     version: string;
     evidenceDigest: string;
-    previousVerdict: Verdict;
+    previousVerdict?: Verdict;
   };
   /** Append-only supplement; original attempts, receipts, outcome and verdict remain historical. */
   pendingResearchReviews?: PendingResearchReview[];
+  /** Post-delivery checks are separate from the original accepted outcome and its immutable file. */
+  avatarReviews?: { revision: number; status: "running" | "completed" | "failed"; startedAt: string; finishedAt?: string;
+    observations?: string[]; sha256?: string; diagnostic?: {phase:string;reference:string;frame?:string} }[];
   reason?: string;
 };
 export type Workflow = {
+  /** Only the engine advances the creative team's active provider. */
+  motionModelTier?: MotionModelTier;
+  /** Server-bound chat intent; never accepted in planSchema or specialist tool arguments. */
+  creativeRequest?: { messageId:string; planDigest:string };
   id: string;
   ownerId: string;
   botId: string;
   threadId: string;
   sourceRunId: string;
+  sourceToolCallId?: string;
   objective: string;
   status:
     | "pending"
@@ -184,10 +298,15 @@ export function taskIn(run: Workflow, id: string): TaskState {
   if (!task) throw new WorkflowUnavailable("Task not found in this workflow.");
   return task;
 }
+/** An explicitly empty operations contract is a text-only audit. */
+export function isTextAudit(task: Pick<Task, "role" | "requiredTools">) {
+  return task.role === "auditor" && task.requiredTools?.length === 0;
+}
 export const computerRoles = new Set<AgentRole>([
   "azure",
   "architect",
   "developer",
+  "testing",
   "operator",
   "visual",
   ...motionRoles,
@@ -223,6 +342,7 @@ export function publicWorkflow(run: Workflow) {
     ...run,
     tasks: run.tasks.map(({ checkpoint, ...task }) => ({
       ...task,
+      executedModel: checkpoint?.executedModel ?? specialistModel({ ...task, checkpoint }).model,
       ...(task.role === "geospatial"
         ? { geospatialMaps: observedGeospatialMaps({ ...task, checkpoint }) }
         : {}),

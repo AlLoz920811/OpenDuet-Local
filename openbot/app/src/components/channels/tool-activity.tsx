@@ -1,4 +1,5 @@
 import { CopilotKitContext } from "@copilotkit/react-core/v2/context";
+import { mediaKind } from "@openbot/shared/creative-media";
 import {
   readConnectPrompt,
   SHOW_APP_ACCESS_TOOL,
@@ -7,7 +8,6 @@ import { researchRoleOfTool } from "@openbot/shared/research";
 import { EARTH_AREA_CALL } from "@openbot/shared/earth-change-map";
 import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { PendingApprovals } from "@/components/approvals/inline-approval";
-import { DuetIcon, type DuetIconName } from "@/components/duet/icons";
 import {
   humanise,
   ownToolLabel,
@@ -16,20 +16,20 @@ import {
 } from "@/lib/plugins/tool-name";
 import {
   asText,
-  forDisplay,
   REFUSAL_MARKER,
   toolResultDeclined,
   toolResultFailed,
 } from "@/lib/plugins/tool-result";
 import { readTeamBotConsent } from "@/lib/team-bots";
 import { browserStepDetails, isBrowserStep } from "./browser-activity";
-import { ChatMarkdown } from "./chat-markdown";
+import { AgentProgressBubble } from "./agent-work-progress";
 import type { VisibleChatItem } from "./chat-messages";
-import { ToolLine } from "./tool-line";
+import { ToolInvocation } from "./tool-invocation";
+import { isWorkflowControlTool } from "./workflow-display";
 
 type ToolItem = Extract<VisibleChatItem, { kind: "tool" }>;
 
-/** Adjacent things a Bot did, drawn as one line that opens to each of them. */
+/** Adjacent tool calls in one transcript batch. */
 export type ToolGroup = {
   kind: "tools";
   id: string;
@@ -77,9 +77,11 @@ export function groupToolSteps(
   return grouped;
 }
 
-function foldable(item: ToolItem, isDrawn: (name: string) => boolean): boolean {
+export function foldable(item: ToolItem, isDrawn: (name: string) => boolean): boolean {
   if (isBrowserStep(item)) return true;
   const name = item.toolCall.function.name;
+  if (mediaKind(name)) return false;
+  if (isWorkflowControlTool(name)) return false;
   if (name === EARTH_AREA_CALL) return false;
   if (!name.startsWith("mcp__") && isDrawn(name)) return false;
   /*
@@ -250,7 +252,7 @@ export function stepDetails(step: ToolItem): StepDetails {
   const outcome = {
     id: step.id,
     pending: step.result === undefined,
-    failed: !refused && toolResultFailed(step.result),
+    failed: !refused && toolResultFailed(step.result, name),
     refused,
     inputs,
     ...(body && !own ? { output: body } : {}),
@@ -337,226 +339,37 @@ function personOf(
   return person ? { person } : {};
 }
 
-function joinPhrases(phrases: string[]): string {
-  if (phrases.length <= 1) return phrases[0] ?? "";
-  return `${phrases.slice(0, -1).join(", ")} y ${phrases.at(-1)}`;
-}
-
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
-/**
- * What a group of steps did, as one phrase: "Searched the web and read 2 pages".
- *
- * Counted by kind rather than listed, because the list is what the line opens to. Research is
- * never attributed to a provider; a connector is named, because which system was reached is the
- * person's own fact.
- */
-export function summarise(steps: readonly StepDetails[]): string {
-  /*
-   * Only what happened. A step that was refused or failed is counted as an issue beside the line,
-   * and one that never finished is not called done; a send waiting on its card is named by its
-   * waiting phrase (`person`).
-   */
-  const finished = steps.filter(
-    (step) => !step.failed && !step.refused && (!step.pending || step.person),
-  );
-  const of = (kind: StepKind) => finished.filter((step) => step.kind === kind);
-  const phrases: string[] = [];
-  if (of("search").length) phrases.push("buscó en la web");
-  const read = of("fetch").reduce((sum, step) => sum + step.pages, 0);
-  if (read) phrases.push(`leyó ${plural(read, "página", "páginas")}`);
-  const browser = of("browser");
-  const browsed = browser.reduce((sum, step) => sum + step.pages, 0);
-  if (browsed)
-    phrases.push(`navegó por ${plural(browsed, "página", "páginas")}`);
-  else if (browser.length) phrases.push("usó el navegador");
-  // What happened to the person's own things, in their words: "searched your email".
-  for (const person of new Set(
-    finished.flatMap((step) => (step.person ? [step.person] : [])),
-  ))
-    phrases.push(person.charAt(0).toLowerCase() + person.slice(1));
-  const connectors = [
-    ...new Set(
-      of("connector")
-        .filter((step) => !step.person)
-        .map((step) => step.connector ?? ""),
-    ),
-  ].filter(Boolean);
-  if (connectors.length === 1) phrases.push(`usó ${connectors[0]}`);
-  else if (connectors.length > 1)
-    phrases.push(`usó ${plural(connectors.length, "conector", "conectores")}`);
-  const tools = of("tool").filter((step) => !step.person).length;
-  if (tools)
-    phrases.push(`usó ${plural(tools, "herramienta", "herramientas")}`);
-  // Nothing finished: the first step, named plainly, with its issue beside it.
-  if (phrases.length === 0) return steps[0]?.label ?? "";
-  const sentence = joinPhrases(phrases);
-  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
-}
-
-const KIND_ICONS: Record<StepKind, DuetIconName> = {
-  search: "search",
-  fetch: "file",
-  browser: "globe",
-  connector: "plug",
-  tool: "wrench",
-};
-
-function StepIcon({ kind }: { kind: StepKind }) {
-  return <DuetIcon className="shrink-0" name={KIND_ICONS[kind]} size={16} />;
-}
-
-/**
- * One small icon per kind of step, overlapped, in the order they first happened.
- *
- * The first is drawn on top. Drawn the other way, each circle's ring cuts into the icon before it,
- * and a magnifying glass with its handle cut off reads as the letter C.
- */
-function IconStack({ kinds }: { kinds: StepKind[] }) {
-  return (
-    <span aria-hidden className="flex items-center">
-      {kinds.map((kind, index) => (
-        <span
-          key={kind}
-          style={{ zIndex: kinds.length - index }}
-          className={`relative flex size-6 items-center justify-center rounded-full bg-muted text-muted-foreground ring-2 ring-background ${
-            index > 0 ? "-ml-1.5" : ""
-          }`}
-        >
-          <StepIcon kind={kind} />
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function StepStatus({ step, active }: { step: StepDetails; active: boolean }) {
-  if (step.pending)
-    return (
-      <span className="shrink-0 text-muted-foreground">
-        {active
-          ? "En curso"
-          : step.waiting
-            ? "Esperando tu respuesta"
-            : "No terminada"}
-      </span>
-    );
-  if (step.refused)
-    return <span className="shrink-0 text-destructive">Bloqueado</span>;
-  if (step.failed)
-    return (
-      <span className="shrink-0 text-amber-600 dark:text-amber-500">
-        No funcionó.
-      </span>
-    );
-  return null;
-}
-
-function StepRow({ step, active }: { step: StepDetails; active: boolean }) {
-  const line = (
-    <span className="flex min-w-0 items-center gap-2">
-      <StepIcon kind={step.kind} />
-      {/* A send stopped on its card is waiting for the person, not sending. */}
-      <span className="min-w-0 truncate">
-        {step.pending && !active && step.waiting ? step.waiting : step.label}
-      </span>
-      {step.href ? (
-        <a
-          href={step.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="truncate text-muted-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-current"
-        >
-          {step.detail ?? step.href}
-        </a>
-      ) : step.detail ? (
-        <span className="truncate text-muted-foreground">{step.detail}</span>
-      ) : null}
-      <StepStatus step={step} active={active} />
-    </span>
-  );
-  const reason =
-    step.failed && step.kind === "browser" ? (
-      <p className="mt-0.5 pl-6 text-destructive">
-        {step.reason ?? "No pude terminar este paso."}
-      </p>
-    ) : null;
-  // A browser step says everything it has in its line. Anything else opens to what it was given
-  // and what came back, which no other place in the transcript shows.
-  if (step.kind === "browser" || (!step.inputs.length && !step.output))
-    return (
-      <li className="min-w-0">
-        {line}
-        {reason}
-      </li>
-    );
-  return (
-    <li className="min-w-0">
-      <details className="tool-line min-w-0">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5">
-          <span
-            aria-hidden
-            className="tool-line-chevron shrink-0 text-xs text-muted-foreground transition-transform"
-          >
-            ▸
-          </span>
-          {line}
-        </summary>
-        <div className="mt-1.5 space-y-2 pl-5">
-          {step.inputs.length ? (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-              {step.inputs.map(([key, value]) => (
-                <div className="contents" key={key}>
-                  <dt className="text-muted-foreground">{key}</dt>
-                  <dd className="min-w-0 break-words">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-          {step.output ? (
-            <div className="max-h-60 overflow-auto border-l pl-3 [&_h1]:text-sm [&_h2]:text-xs [&_h3]:text-xs [&_h4]:text-xs [&_h1]:font-medium [&_h2]:font-medium [&_h3]:font-medium">
-              <ChatMarkdown text={forDisplay(step.output)} />
-            </div>
-          ) : null}
-        </div>
-      </details>
-    </li>
-  );
-}
-
 export function ToolActivity({
   group,
   active,
+  plan,
 }: {
   group: ToolGroup;
+  plan?: string;
   /** This is the newest row of a turn still in flight, so a step without a result is running. */
   active: boolean;
 }) {
   const steps = group.steps.map(stepDetails);
-  const running = active && steps.some((step) => step.pending);
-  const current = steps.find((step) => step.pending);
-  const issues = steps.filter((step) => step.failed || step.refused).length;
-  const kinds = [...new Set(steps.map((step) => step.kind))];
-  // The folded line draws its own steps, so a waiting approval gets its card beside it, not inside.
   return (
-    <>
-      <ToolLine
-        icon={<IconStack kinds={kinds} />}
-        label={running && current ? `${current.label}…` : summarise(steps)}
-        detail={issues ? plural(issues, "problema", "problemas") : undefined}
-        running={running}
-      >
-        <ol className="space-y-2 py-1">
-          {steps.map((step) => (
-            <StepRow key={step.id} step={step} active={active} />
-          ))}
-        </ol>
-      </ToolLine>
+    <div className="space-y-3">
+      {plan ? <AgentProgressBubble>{plan}</AgentProgressBubble> : null}
+      <ul className="space-y-2">
+        {group.steps.map(({ toolCall }, index) => {
+          const step = steps[index]!;
+          const state = step.failed || step.refused ? "failed"
+            : !step.pending ? "completed"
+            : active ? "executing"
+            : step.waiting ? "waiting" : "uncertain";
+          return (
+            <li key={toolCall.id}>
+              <ToolInvocation name={toolCall.function.name} state={state} />
+            </li>
+          );
+        })}
+      </ul>
       <PendingApprovals
         toolCallIds={group.steps.map((step) => step.toolCall.id)}
       />
-    </>
+    </div>
   );
 }

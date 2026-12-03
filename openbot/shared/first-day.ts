@@ -23,11 +23,14 @@
  */
 const NO_BUTTONS =
   "Do not call suggest_replies in this turn: write the whole answer, in the shape the request asks for.";
+const SPANISH_ANSWER =
+  "Write the message directly to the person, in natural Spanish and in first person. Begin with the content itself. Do not add a title, a language label, or a note describing the greeting.";
 
 export const FIRST_DAY_FRAME = [
   "This is your first conversation with this person: they have just opened the app for the first time and have not written anything yet, so the request below was sent for them.",
   "The app has already welcomed them in your voice and said you are reading their mail and calendar, so do not greet them or introduce yourself again: carry out the request in this turn and open with what you found.",
   NO_BUTTONS,
+  SPANISH_ANSWER,
 ] as const;
 
 /**
@@ -39,6 +42,7 @@ export const FIRST_DAY_FRAME_WITHOUT_MAIL = [
   FIRST_DAY_FRAME[0],
   "The app has already welcomed them in your voice and said you can't see their mail or calendar yet, so do not greet them, introduce yourself or say again that you haven't read them: carry out the request in this turn.",
   NO_BUTTONS,
+  SPANISH_ANSWER,
 ] as const;
 
 /**
@@ -51,6 +55,8 @@ export const FIRST_DAY_FRAME_WITHOUT_MAIL = [
 const RETIRED_NO_BUTTONS =
   "Do not call suggest_replies in this turn: write the whole answer, and end it with one question in words.";
 const RETIRED_FRAMES = [
+  FIRST_DAY_FRAME.slice(0, -1),
+  FIRST_DAY_FRAME_WITHOUT_MAIL.slice(0, -1),
   FIRST_DAY_FRAME.slice(0, 2),
   [...FIRST_DAY_FRAME.slice(0, 2), RETIRED_NO_BUTTONS],
   [...FIRST_DAY_FRAME_WITHOUT_MAIL.slice(0, 2), RETIRED_NO_BUTTONS],
@@ -125,8 +131,8 @@ export function readFirstDay(text: string): string | null {
 export const FIRST_DAY_REQUEST = [
   "Get to know me. Look through my recent mail and this week's calendar, then answer in three parts, with a blank line between them.",
   "First, in plain sentences with no bold or headings, say who you think I am and what I do, in at most 450 characters.",
-  'Second, write "How I\'ll help:" and then three bullets, one line each and under 60 characters, each tied to something you saw.',
-  'Third, end with this sentence on its own: "If any of these sound off, just let me know and I\'ll learn."',
+  "Second, write three bullets, one line each and under 60 characters, each tied to something you saw.",
+  'Third, finish with: "Si algo no encaja, dímelo y lo tendré en cuenta."',
 ].join(" ");
 
 /**

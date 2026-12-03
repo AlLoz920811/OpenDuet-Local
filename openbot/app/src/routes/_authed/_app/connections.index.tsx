@@ -347,12 +347,13 @@ function RouteComponent() {
     connected,
     links: links.data ?? [],
     providers: providers.data,
+    showGithubSetup: appConfig.brand.tenantId === "openduet",
   });
   const query = search.trim().toLocaleLowerCase();
   const matching = rows.filter((row) =>
     `${row.title} ${row.summary}`.toLocaleLowerCase().includes(query),
   );
-  const inUse = rows.filter((row) => row.state !== "available").length;
+  const inUse = rows.filter((row) => row.state !== "available" && row.state !== "setup_required").length;
   /*
    * The apps decide whether there is a list at all, and the account links only add to it: a failed
    * links read costs the GitHub and Slack rows and says so, not the whole page.
@@ -508,6 +509,8 @@ function ConnectionStateLabel({ state }: { state: ConnectionRow["state"] }) {
       <span className="text-xs text-muted-foreground">Cuenta del equipo</span>
     );
   }
+  if (state === "setup_required")
+    return <span className="text-xs text-muted-foreground">Configuración pendiente</span>;
   return (
     <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">
       {state === "needs_reconnect" ? "Volver a conectar" : "Conectar"}

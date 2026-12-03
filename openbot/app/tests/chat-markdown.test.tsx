@@ -82,3 +82,19 @@ $\href{javascript:alert(1)}{click}$`}
   expect(view.container.querySelector("script")).toBeNull();
   expect(view.container.querySelector('a[href^="javascript:"]')).toBeNull();
 });
+
+test("a verified MP4 opens the same-origin video returned in the conversation", async () => {
+  const path = "/api/blender/exports/scene/job/video.mp4";
+  const view = render(<ChatMarkdown text={`[Abrir el MP4](${path})`} />);
+  await settleReactWork();
+  const link = view.getByRole("link", { name: "Abrir el MP4" }) as HTMLAnchorElement;
+  expect(link.href).toBe(new URL(path, window.location.origin).href);
+});
+
+test("a workspace video uses the chat player and a lookalike external link remains a link", async () => {
+  const path = "/api/computers/openduet/files/video?path=Influencer%2FReels%2Freel.mp4";
+  const view = render(<ChatMarkdown text={`[Ver reel](${path}) y [Externo](https://example.test${path})`} />);
+  await settleReactWork();
+  expect(view.getByRole("button", { name: "Ver reel" })).toBeDefined();
+  expect(view.getByRole("link", { name: "Externo" })).toBeDefined();
+});

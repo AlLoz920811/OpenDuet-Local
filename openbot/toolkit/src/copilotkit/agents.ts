@@ -20,7 +20,7 @@ import {
 } from "rxjs";
 import { sanitizeSeededHistory } from "../history-sanitize";
 import { nativeApprovalRun } from "../native-approval";
-import { historyOrEmpty } from "../thread-history";
+import { historyOrEmpty, recoverDeliveryMessages } from "../thread-history";
 
 /**
  * The CopilotKit agents OpenBot runs its Bots as: a built-in Bot that will not send a broken
@@ -49,8 +49,8 @@ export type BuiltInAgentHooks = {
    * conversation goes up as it is, without deferring the run.
    */
   inline?: (messages: Message[], threadId: string) => Promise<Message[]>;
-  /** Watch the model connection, for a host that reports when it fails. */
-  observe: (run: Observable<BaseEvent>) => Observable<BaseEvent>;
+  /** Watch the model connection and let the host report failures in the same turn. */
+  observe: (run: Observable<BaseEvent>, input: RunAgentInput) => Observable<BaseEvent>;
 };
 
 export class CloningRemoteAgent extends AbstractAgent {
@@ -165,7 +165,7 @@ export class BuiltInAgentWithSaneHistory extends BuiltInAgent {
      */
     if (!inline)
       return nativeApprovalRun({ ...input, messages: history }, () =>
-        observe(super.run({ ...input, messages: history })),
+        observe(super.run({ ...input, messages: history }), input),
       );
     /*
      * Deferred, because `run` has to answer with a stream straight away and reading the bytes is a
@@ -179,7 +179,7 @@ export class BuiltInAgentWithSaneHistory extends BuiltInAgent {
       ).pipe(
         switchMap((messages) =>
           nativeApprovalRun({ ...input, messages }, () =>
-            observe(super.run({ ...input, messages })),
+            observe(super.run({ ...input, messages }), input),
           ),
         ),
       ),
@@ -236,6 +236,9 @@ export class RunBuiltAgent extends AbstractAgent {
     input: RunAgentInput,
     signal: AbortSignal,
   ) => Promise<AbstractAgent>;
+  private observe?: (
+    stream: Observable<BaseEvent>, input: RunAgentInput, signal: AbortSignal,
+  ) => Observable<BaseEvent>;
 
   constructor(
     identity: { agentId: string; description: string },
@@ -244,10 +247,12 @@ export class RunBuiltAgent extends AbstractAgent {
       input: RunAgentInput,
       signal: AbortSignal,
     ) => Promise<AbstractAgent>,
+    observe?: RunBuiltAgent["observe"],
   ) {
     super(identity);
     this.whole = whole;
     this.build = build;
+    this.observe = observe;
   }
 
   run(input: RunAgentInput): Observable<BaseEvent> {
@@ -257,12 +262,14 @@ export class RunBuiltAgent extends AbstractAgent {
       };
       this.active = active;
       const { signal } = active.controller;
-      return defer(() => this.build(input, signal)).pipe(
+      const stream = defer(() => this.build(input, signal)).pipe(
         switchMap((agent) => {
           signal.throwIfAborted();
           active.inner = agent;
           return agent.run(input);
         }),
+      );
+      return (this.observe?.(stream, input, signal) ?? stream).pipe(
         // Settle Stop even if a collaborator ignores the signal or rejects after cancellation.
         takeUntil(fromEvent(signal, "abort")),
         finalize(() => {
@@ -297,6 +304,7 @@ export class RunBuiltAgent extends AbstractAgent {
     const cloned = super.clone() as RunBuiltAgent;
     cloned.whole = this.whole;
     cloned.build = this.build;
+    cloned.observe = this.observe;
     // A clone owns its cancellation state, including while its build is pending.
     cloned.active = undefined;
     return cloned;
@@ -345,11 +353,12 @@ export class UnavailableAgent extends AbstractAgent {
  * the browser expects and a 200 instead of a 500.
  */
 export class IntelligenceKnowingANewThread extends CopilotKitIntelligence {
-  override getThreadMessages(
+  override async getThreadMessages(
     params: Parameters<CopilotKitIntelligence["getThreadMessages"]>[0],
   ) {
-    return historyOrEmpty(() => super.getThreadMessages(params), {
+    const history = await historyOrEmpty(() => super.getThreadMessages(params), {
       messages: [],
     });
+    return { ...history, messages: recoverDeliveryMessages(history.messages) };
   }
 }

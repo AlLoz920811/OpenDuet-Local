@@ -145,6 +145,15 @@ describe("the tools a Bot is handed on the server", () => {
     expect(tools[0]?.parameters.safeParse({}).success).toBe(false);
   });
 
+  test("selecting just the specialist's tools still requires a matching grant", async () => {
+    await store.grant("mcp", ref, holderId, "admin@openkai.local");
+    const options = { store, botId: holderId, actorId: "someone@openkai.local" };
+    expect(await grantedTools({ ...options, onlyMcpRefs: [ref] })).toHaveLength(1);
+    expect(await grantedTools({ ...options, onlyMcpRefs: [`${serverId}/missing`] })).toHaveLength(0);
+    expect(await grantedTools({ ...options, onlyMcpRefs: [] })).toHaveLength(0);
+    expect(await grantedTools({ ...options, botId: strangerId, onlyMcpRefs: [ref] })).toHaveLength(0);
+  });
+
   test("executing it reaches the real MCP server, with no browser anywhere", async () => {
     const tools = await grantedTools({
       store,

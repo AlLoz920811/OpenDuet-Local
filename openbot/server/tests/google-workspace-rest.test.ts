@@ -116,7 +116,7 @@ function parseRaw(raw: string): { headers: Map<string, string>; body: string } {
 
 /** Arguments a tool will accept, read off its own schema. Arrays get one address. */
 function argsFor(tool: McpTool): Record<string, unknown> {
-  if (tool.name === "calendar_create_event")
+  if (tool.name === "calendar_create_event" || tool.name === "calendar_create_meet_event")
     return {
       summary: "Prueba",
       start: "2026-11-11T10:00:00-06:00",
@@ -192,6 +192,7 @@ describe("what the adapter offers", () => {
       "calendar_list_events",
       "calendar_get_event",
       "calendar_create_event",
+      "calendar_create_meet_event",
       "calendar_update_event",
     ]);
   });

@@ -1,3 +1,4 @@
+import { WORKSPACE_GUIDANCE } from "@openbot/shared/bot-prompt";
 import { setTimeout as delay } from "node:timers/promises";
 import type { RunAgentInput } from "@ag-ui/client";
 import { BuiltInAgent } from "@copilotkit/runtime/v2";
@@ -17,6 +18,7 @@ import { textOf } from "../agents/message-text";
 import { type AuditStore, recordAuditEvent } from "../audit";
 import type { RuntimeModel } from "../copilot";
 import { openDuetModels, openDuetModelsFor } from "./model-selection";
+import { canFailOverAgent, ModelContentRefusal, paymentRequired } from "./orchestration-failover";
 import {
   collectOfficialPages,
   groundingMetadataSchema,
@@ -32,7 +34,11 @@ const SOL_MODEL = `openai/${SOL}`;
 const ARGON_MODEL = `vertex/${ARGON}`;
 const DEADLINE_MS = 110_000;
 
-export function specialistConfig(environment: NodeJS.ProcessEnv) {
+export function specialistConfig(environment: NodeJS.ProcessEnv):
+  { project: string; key: string; model: RuntimeModel } | undefined;
+export function specialistConfig(environment: NodeJS.ProcessEnv, allowMissingFoundry: boolean):
+  { project: string; key: string | undefined; model: RuntimeModel } | undefined;
+export function specialistConfig(environment: NodeJS.ProcessEnv, allowMissingFoundry = false) {
   const project = environment.OPENDUET_VERTEX_PROJECT?.trim();
   if (!project) return undefined;
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project))
@@ -42,15 +48,14 @@ export function specialistConfig(environment: NodeJS.ProcessEnv) {
   const key = environment.OPENDUET_FOUNDRY_API_KEY?.trim();
   const base = URL.parse(environment.OPENAI_BASE_URL ?? "");
   if (
-    !key ||
-    !base ||
+    (!key && !allowMissingFoundry) || (key && (!base ||
     base.protocol !== "https:" ||
     !/^[a-z0-9-]+\.(openai|services\.ai)\.azure\.com$/.test(base.host) ||
     !/^\/openai\/v1\/?$/.test(base.pathname) ||
     base.username ||
     base.password ||
     base.search ||
-    base.hash
+    base.hash))
   )
     throw new Error(
       "OpenDuet specialists require a Foundry key and an Azure OpenAI v1 endpoint.",
@@ -83,6 +88,7 @@ type Role = keyof Assignments;
 type Source = { title: string; url: string };
 type Answer = {
   text: string;
+  model?: string;
   sources?: Source[];
   toolsUsed?: string[];
   researchEvidence?: ResearchEvidence;
@@ -325,6 +331,7 @@ export async function runProgramming(options: {
     maxSteps: 8,
     prompt: [
       "You are OpenDuet's programming specialist. Solve the assignment and report changes, actual checks run, and blockers.",
+      WORKSPACE_GUIDANCE,
       "Inspect the applicable AGENTS.md through computer_project_instructions before editing. Make repository changes only in an isolated worktree for the assignment. Never publish, deploy, or change the person's active checkout.",
       "Use the workspace tools only on the repository explicitly in scope or for a self-contained sandbox test. If no repository was given, return the solution and say which checks you actually ran.",
       "For a read-only terminal check, projectPaths and instructionsRevision may be null. Use null for optional tool fields you do not need.",
@@ -398,6 +405,7 @@ export async function runProgramming(options: {
 }
 
 const researchResponse = z.object({
+  promptFeedback: z.object({ blockReason: z.string().optional() }).optional(),
   candidates: z
     .array(
       z.object({
@@ -430,6 +438,7 @@ export function createResearcher(
     now?: () => number;
     budget?: ModelBudget;
     environment?: Record<string, string | undefined>;
+    failOverOnQuota?: boolean;
   } = {},
 ): Researcher {
   const auth = new GoogleAuth({
@@ -445,6 +454,7 @@ export function createResearcher(
     dependencies.fetch ?? globalThis.fetch,
     process.env,
     dependencies.budget,
+    dependencies.failOverOnQuota,
   );
   const wait =
     dependencies.wait ?? ((ms, signal) => delay(ms, undefined, { signal }));
@@ -515,6 +525,7 @@ export function createResearcher(
                         (context?.revision
                           ? "Correct the previous answer using the saved evidence and evaluator feedback. Search only when additional facts or sources are needed; do not repeat research merely to repair the report. Never present saved evidence as a new observation. "
                           : "Use Google Search to verify this question, even if you know the answer. ") +
+                        "When asked for a date-specific brief with primary sources, prioritize issuer announcements and verify the publication date and the claim on the direct page. Use the direct URL and attribute announced plans to their issuer. Omit candidates that are only covered by secondary publications or cannot be verified for the requested date. " +
                         (recovery
                           ? " The previous response was incomplete or lacked evidence. Return a short, complete answer supported by saved or newly retrieved sources."
                           : ""),
@@ -559,7 +570,11 @@ export function createResearcher(
               : /^\d+(\.\d+)?$/.test(retryAfter)
                 ? Number(retryAfter) * 1_000
                 : Date.parse(retryAfter) - now();
-          void response.body?.cancel().catch(() => {});
+          const error = await response.json().catch(() => undefined);
+          if (!canFailOverAgent(error))
+            throw new ModelContentRefusal("Vertex blocked the research request.");
+          if (paymentRequired({ status: response.status, error }))
+            throw new SpecialistFailure("http", { httpStatus: 402, attempt });
           throw new SpecialistFailure("http", {
             httpStatus: response.status,
             attempt,
@@ -575,6 +590,8 @@ export function createResearcher(
         const body = researchResponse.safeParse(raw);
         if (!body.success)
           throw new SpecialistFailure("invalid_response", { attempt });
+        if (!canFailOverAgent({ reason: body.data.promptFeedback?.blockReason }))
+          throw new ModelContentRefusal("Vertex blocked the research prompt.");
         const candidate = body.data.candidates?.[0];
         const metadata = candidate?.groundingMetadata;
         if (metadata?.webSearchQueries !== undefined) {
@@ -651,6 +668,8 @@ export function createResearcher(
       } catch (error) {
         signal.throwIfAborted();
         if (!(error instanceof SpecialistFailure)) throw error;
+        if (dependencies.failOverOnQuota && error.details.httpStatus === 429)
+          throw error;
         const contentRecovery =
           !recovery &&
           (error.code === "ungrounded" ||

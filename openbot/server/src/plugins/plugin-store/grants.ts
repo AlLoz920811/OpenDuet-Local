@@ -72,11 +72,14 @@ export function grantMethods(context: StoreContext) {
     },
 
     /** Everything one Bot may use. The runtime asks this and offers exactly what comes back. */
-    async listForAgent(agentId: string): Promise<GrantedPlugins> {
+    async listForAgent(agentId: string, onlyMcpRefs?: readonly string[]): Promise<GrantedPlugins> {
+      if (onlyMcpRefs?.length === 0) return { tools: [], skills: [] };
       const held = await database
         .select()
         .from(pluginGrants)
-        .where(eq(pluginGrants.agentId, agentId));
+        .where(and(eq(pluginGrants.agentId, agentId), onlyMcpRefs && and(
+          eq(pluginGrants.kind, "mcp"), inArray(pluginGrants.ref, [...onlyMcpRefs]),
+        )));
       if (held.length === 0) return { tools: [], skills: [] };
 
       const toolRefs = held

@@ -56,6 +56,15 @@ const opened: Message = {
 };
 const answered: Message = { id: "answer", role: "assistant", content: ANSWER };
 
+test("hides the model's language heading from a stored first-day reply", async () => {
+  const view = draw([opened, {
+    ...answered,
+    content: "**Saludo inicial en español**  \n\nPuedo ayudarte a organizar tus pendientes.",
+  }]);
+  expect(await view.findByText("Puedo ayudarte a organizar tus pendientes.")).toBeTruthy();
+  expect(view.queryByText("Saludo inicial en español")).toBeNull();
+});
+
 function draw(messages: Message[], busy = false) {
   const sent: string[] = [];
   const view = render(
@@ -83,7 +92,13 @@ test("the first day's answer is one Markdown block with its paragraphs and list"
   expect(replies[0]?.contains(view.getByText(WHO))).toBe(true);
   expect(replies[0]?.querySelectorAll("li")).toHaveLength(3);
   expect(replies[0]?.contains(view.getByText(CLOSE))).toBe(true);
-  expect(view.container.querySelector('[data-slot="bubble"]')).toBeNull();
+  const bubbles = view.container.querySelectorAll('[data-slot="bubble"]');
+  expect(bubbles).toHaveLength(2);
+  expect(bubbles[0]?.getAttribute("data-agent-progress")).toBe("orchestrator");
+  expect(bubbles[1]?.contains(replies[0]!)).toBe(true);
+  expect(replies[0]?.closest('[data-slot="bubble"]')?.getAttribute("data-align")).toBe(
+    "start",
+  );
 });
 
 test("once the run has ended, the app offers Sounds right and Something's off, and a tap sends it", async () => {

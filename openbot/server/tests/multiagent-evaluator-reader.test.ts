@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { TaskState } from "../src/openduet/multiagent/contracts";
+import { evaluationModel, type TaskState } from "../src/openduet/multiagent/contracts";
 import type { ModelResponse } from "../src/openduet/multiagent/models";
 import { createEvaluator } from "../src/openduet/multiagent/runners";
 import { WORKFLOW_TRUNCATION_MARKER } from "../src/openduet/multiagent/tool-output";
@@ -61,6 +61,55 @@ function read(
     ],
   };
 }
+
+test("a long script retains all criteria on its bounded Vertex verdict retry", async () => {
+  const task: TaskState = { ...taskWith("Recorded frame and plan"), role: "guionista" };
+  const script = { ...outcome, text: "Siete tomas. ".repeat(680) };
+  const efforts: string[] = [];
+  const evaluate = createEvaluator(async (model, effort, body) => {
+    expect(model).toBe(evaluationModel(task).model);
+    const input = JSON.parse(String(body.input));
+    expect(input.acceptance).toEqual(task.acceptance);
+    expect(input.outcome.text).toBe(script.text);
+    if (model.startsWith("gemini-")) {
+      efforts.push(effort);
+      expect(body.max_output_tokens).toBe(8192);
+      if (effort === "medium") throw new Error("Vertex model response was incomplete (MAX_TOKENS).");
+    }
+    return verdict(true);
+  }, "owner", "bot");
+  expect((await evaluate(task, script, signal)).accepted).toBe(true);
+  if (evaluationModel(task).model.startsWith("gemini-"))
+    expect(efforts).toEqual(["medium", "low"]);
+});
+
+test("many saved results fit a smaller evaluator request and retain exact page recovery", async () => {
+  const full = "x".repeat(48_000) + "dato verificable";
+  const task = taskWith(full);
+  const checkpoint = task.checkpoint!;
+  const original = checkpoint.calls[0]!;
+  checkpoint.calls = Array.from({ length: 15 }, (_, index) => ({
+    ...original,
+    id: `receipt-${index}`,
+  }));
+  let step = 0;
+  const evaluate = createEvaluator(async (_model, _effort, body) => {
+    if (step++ === 0) {
+      const input = JSON.parse(String(body.input));
+      expect(input.observedToolResults).toHaveLength(15);
+      expect(input.observedToolResults[0].result.length).toBeLessThan(6000);
+      expect(input.observedToolResults[0].partial.result.totalCharacters).toBe(full.length);
+      expect(body.tools).toEqual([expect.objectContaining({ name: "read_observation" })]);
+      return read("exact-page", { callId: "receipt-0", field: "result", offset: 48_000 });
+    }
+    const history = body.input as { output?: string }[];
+    expect(JSON.parse(history.at(-1)!.output!).text).toBe("dato verificable");
+    return verdict(true);
+  }, "owner", "bot");
+  expect((await evaluate(task, outcome, signal)).accepted).toBe(true);
+  expect(step).toBe(2);
+  expect(checkpoint.calls.every((call) => call.result === full)).toBe(true);
+});
 
 test("a small missing tail is attached verbatim in the first request, including Unicode split at the preview boundary", async () => {
   const full = `${"x".repeat(5999)}🚀| categoría Product${WORKFLOW_TRUNCATION_MARKER}`;
@@ -235,4 +284,86 @@ test("incomplete or ambiguous calls do not expose a saved-range reader", async (
     );
     expect((await evaluate(task, outcome, signal)).accepted).toBe(false);
   }
+});
+
+test("a batch of evidence reads retains every call id, output and the saved checkpoint", async () => {
+  const task = taskWith("x".repeat(9000));
+  const original = structuredClone(task);
+  let steps = 0;
+  const evaluate = createEvaluator(async (_model, _effort, body) => {
+    if (!steps++) return { output: ["first", "second"].flatMap((id, index) =>
+      read(id, { callId: "shell1", field: "result", offset: 7000 + index, limit: 1 }).output ?? []) };
+    const results = (body.input as { type?: string; call_id?: string; output?: string }[])
+      .filter(p => p.type === "function_call_output");
+    expect(results.map(r => r.call_id)).toEqual(["first", "second"]);
+    expect(results.map(r => JSON.parse(r.output!).text)).toEqual(["x", "x"]);
+    return verdict(true);
+  }, "owner", "bot");
+  expect((await evaluate(task, outcome, signal)).accepted).toBe(true);
+  expect(task).toEqual(original);
+});
+
+test("research output exhaustion evaluates the original statements separately using only stored evidence", async () => {
+  const task = taskWith(JSON.stringify({ researchEvidence: {
+    version: 1, queries: ["fixture"], grounding: [], supports: [], pages: [],
+  } }));
+  task.role = "researcher";
+  task.checkpoint!.calls[0].name = "vertex_grounded_research";
+  const original = structuredClone(task);
+  const judged: string[] = [];
+  let attempts = 0;
+  const evaluate = createEvaluator(async (_model, _effort, body) => {
+    if (!attempts++) throw new Error("MAX_TOKENS");
+    const focus = JSON.parse(String(body.input)).focus as { text: string }[];
+    judged.push(...focus.map(unit => unit.text));
+    const missing = focus.find(unit => unit.text === "Afirmación pendiente.");
+    return { output: [{ type: "message", content: [{ type: "output_text",
+      text: JSON.stringify({ accepted: !missing, feedback: "Dictamen del criterio",
+        pendingStatements: missing ? [missing.text] : [] }) }] }] };
+  }, "owner", "bot");
+  const review = await evaluate(task, { ...outcome, text: "Afirmación pendiente. Otro punto." }, signal);
+  expect(judged).toEqual([task.objective, ...task.acceptance, "Afirmación pendiente.", "Otro punto."]);
+  expect(review.accepted).toBe(false);
+  expect(review.pendingClaims?.map(claim => claim.statement)).toEqual(["Afirmación pendiente."]);
+  expect(task).toEqual(original);
+});
+
+test("research keeps unique official passages and reaches a verdict before accumulated tool history exceeds admission", async () => {
+  const directUrl = "https://openai.com/example";
+  const page = {
+    requestedUrl: directUrl, directUrl, status: "read", retrievedAt: "2026-11-30T02:00:00Z",
+    passages: [{ text: "La publicación registra el dato original." }],
+  };
+  const receipt = JSON.stringify({
+    researchEvidence: { version: 1, queries: ["fixture"], grounding: [], supports: [],
+      pages: [page, { ...page, requestedUrl: "https://vertexaisearch.cloud.google.com/example" }] },
+    providerTranscript: "texto redundante ".repeat(36000),
+  });
+  const task = taskWith(receipt);
+  task.role = "researcher";
+  task.checkpoint!.calls[0]!.name = "vertex_grounded_research";
+  const original = structuredClone(task);
+  let turns = 0;
+  const review = createEvaluator(async (_model, _effort, body) => {
+    const supplied = JSON.parse(String(body.input));
+    const observed = JSON.parse(supplied.observedToolResults[0].result);
+    expect(observed.pages.map((entry: { directUrl: string }) => entry.directUrl)).toEqual([directUrl]);
+    expect(observed.pages[0]).toMatchObject({ passageCount: 1, passages: page.passages });
+    if (turns++ === 0) {
+      expect(body.tools).toBeDefined();
+      return { output: [{
+        type: "reasoning", encrypted_content: "signed-provider-state:" + "large ".repeat(200000),
+      }, ...read("review-range", { callId: "shell1", field: "result", offset: 0, limit: 500 }).output!] };
+    }
+    expect(body.tools).toBeUndefined();
+    expect(supplied.recoveredSavedObservations[0]).toMatchObject({
+      ok: true, callId: "shell1", range: { offset: 0, nextOffset: 500 },
+    });
+    return { output: [{ type: "message", content: [{
+      type: "output_text", text: JSON.stringify({ accepted: true, feedback: "Resultado", pendingStatements: [] }),
+    }] }] };
+  }, "owner", "bot");
+  expect((await review(task, outcome, signal)).accepted).toBe(true);
+  expect(turns).toBe(2);
+  expect(task).toEqual(original);
 });

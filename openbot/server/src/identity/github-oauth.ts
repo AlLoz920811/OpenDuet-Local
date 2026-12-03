@@ -115,6 +115,33 @@ export async function exchangeGithubCode(
   fetchImpl: typeof fetch = fetch,
   now = new Date(),
 ): Promise<GithubTokens> {
+  return requestGithubTokens({
+    client_id: input.clientId,
+    client_secret: input.clientSecret,
+    code: input.code,
+    redirect_uri: input.redirectUri,
+  }, "GitHub refused the authorization code", fetchImpl, now);
+}
+
+export async function refreshGithubTokens(
+  input: { clientId: string; clientSecret: string; refreshToken: string },
+  fetchImpl: typeof fetch = fetch,
+  now = new Date(),
+): Promise<GithubTokens> {
+  return requestGithubTokens({
+    client_id: input.clientId,
+    client_secret: input.clientSecret,
+    grant_type: "refresh_token",
+    refresh_token: input.refreshToken,
+  }, "GitHub refused the refresh token", fetchImpl, now);
+}
+
+async function requestGithubTokens(
+  parameters: Record<string, string>,
+  refusal: string,
+  fetchImpl: typeof fetch,
+  now: Date,
+): Promise<GithubTokens> {
   let response: Response;
   try {
     response = await fetchImpl(TOKEN_URL, {
@@ -123,12 +150,7 @@ export async function exchangeGithubCode(
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        client_id: input.clientId,
-        client_secret: input.clientSecret,
-        code: input.code,
-        redirect_uri: input.redirectUri,
-      }),
+      body: JSON.stringify(parameters),
       // The request carries a client secret and a code; a redirect is a refusal, not a detour.
       redirect: "manual",
       signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
@@ -138,7 +160,7 @@ export async function exchangeGithubCode(
   }
 
   if (!response.ok) {
-    throw new GithubOAuthError("GitHub refused the authorization code");
+    throw new GithubOAuthError(refusal);
   }
 
   let body: unknown;

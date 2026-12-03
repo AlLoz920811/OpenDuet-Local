@@ -22,6 +22,15 @@ al entorno Linux: sus sesiones de documentos y Spaces no existen en OpenDuet.
   con etag/If-Match. No cambia asistentes ni manda invitaciones. Gmail conserva
   permisos de lectura; el envío no forma parte del consentimiento por defecto.
 - Teams: ver [configuración del conector](plugins/microsoft-teams.md).
+- Microsoft OneDrive: agrega el conector desde Plugins y registra un cliente
+  OAuth de Microsoft compatible con el tipo de cuenta. El permiso delegado
+  `Files.Read` permite listar, buscar y consultar metadatos y enlaces.
+- Google Meet: el conector de Gmail y Google Calendar ofrece
+  `calendar_create_meet_event` con el permiso de Calendar existente. Actualiza
+  las herramientas de la conexión y concede esta operación a OpenDuet. La
+  creación de un evento personal con enlace requiere la aprobación del chat.
+  Si Google devuelve el enlace pendiente, se consulta el mismo evento. Los
+  invitados y avisos quedan fuera del alcance de esta operación.
 - Excel abierto en Windows: necesita una integración con la sesión de Excel;
   generar XLSX en Linux no demuestra control del Excel del escritorio.
 

@@ -14,6 +14,7 @@ import {
   sendGroupMessageMutationOptions,
 } from "@/lib/groups";
 import { newId } from "@/lib/new-id";
+import { isOrchestrator } from "@/lib/plugins/agent-names";
 import { AgentReply } from "./agent-reply";
 import { ChatMarkdown } from "./chat-markdown";
 import { ChannelAvatar } from "./avatar";
@@ -38,6 +39,12 @@ export function GroupChat({ channelId }: { channelId: string }) {
   const bots = group.data?.bots ?? [];
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
   const messages = group.data?.messages ?? [];
+  const initialMessages = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (group.data && !initialMessages.current) {
+      initialMessages.current = new Set(group.data.messages.map((message) => message.id));
+    }
+  }, [group.data]);
   const working = messages.some(
     (message) => message.status === "running" || message.status === "queued",
   );
@@ -71,6 +78,7 @@ export function GroupChat({ channelId }: { channelId: string }) {
             <GroupLine
               key={message.id}
               message={message}
+              live={initialMessages.current?.has(message.id) === false}
               name={
                 message.agentId
                   ? (names.get(message.agentId) ?? "A Bot no longer here")
@@ -79,7 +87,7 @@ export function GroupChat({ channelId }: { channelId: string }) {
                     : "A teammate"
               }
               answeredBy={
-                message.answeredBy
+                message.answeredBy && !isOrchestrator(message.answeredBy)
                   ? (names.get(message.answeredBy) ?? "another Bot")
                   : undefined
               }
@@ -121,18 +129,20 @@ export function GroupChat({ channelId }: { channelId: string }) {
 /** One attributed line: a person's bubble, and a Bot's named reply on the left. */
 function GroupLine({
   message,
+  live,
   name,
   answeredBy,
   mine,
 }: {
   message: GroupMessage;
+  live: boolean;
   name: string;
   answeredBy?: string;
   mine: boolean;
 }) {
   if (message.agentId === null)
     return (
-      <MessageRow align={mine ? "end" : "start"}>
+      <MessageRow align={mine ? "end" : "start"} data-chat-enter={live || undefined}>
         <MessageContent>
           {mine ? null : (
             <MessageHeader className="text-xs font-medium text-muted-foreground">
@@ -147,16 +157,19 @@ function GroupLine({
         </MessageContent>
       </MessageRow>
     );
+  const speakerName = isOrchestrator(message.agentId) ? undefined : name;
   return (
     <MessageRow align="start" data-speaker={message.agentId}>
       <div className="shrink-0 pt-0.5">
         <ChannelAvatar participantIds={[message.agentId]} size={24} />
       </div>
       <MessageContent>
-        <MessageHeader className="px-0 text-xs font-medium text-muted-foreground">
-          {name}
-          {answeredBy ? ` · respuesta del ${answeredBy}` : null}
-        </MessageHeader>
+        {(speakerName || answeredBy) && (
+          <MessageHeader className="px-0 text-xs font-medium text-muted-foreground">
+            {speakerName}
+            {answeredBy && (speakerName ? ` · respuesta del ${answeredBy}` : answeredBy)}
+          </MessageHeader>
+        )}
         {(message.status === "running" || message.status === "queued") &&
         !message.text ? (
           <p
@@ -196,6 +209,7 @@ function GroupLine({
           </p>
         ) : (
           <AgentReply
+            animate={live}
             streaming={message.status === "running"}
             text={message.text}
           />

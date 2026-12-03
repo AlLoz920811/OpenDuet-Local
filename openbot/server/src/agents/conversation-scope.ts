@@ -2,8 +2,11 @@ import type { RunAgentInput } from "@ag-ui/client";
 import { researchRoleOfTool } from "@openbot/shared/research";
 import type { GrantedTool } from "@openbot/toolkit/granted-tool";
 import { z } from "zod";
+import { readTaskBrief } from "@openbot/shared/task-brief";
+import { renderRequest } from "../openduet/multiagent/render-request";
 import { latestUserText } from "../plugins/selection";
 import { workflowCalendar } from "../openduet/multiagent/calendar";
+import { CALENDAR_CREATE_MEET } from "../plugins/google-calendar-write";
 
 // A scoped turn can only narrow existing grants. Unknown, ordinary operational requests continue
 // through normal skill selection. Tool names in a model message or a frontend hint are never grants.
@@ -12,8 +15,10 @@ const sources = {
     /\b(?:internet|web|fuentes? publicas?|public sources?|google search)\b|https?:\/\//,
   gmail: /\bgmail\b/,
   outlook: /\boutlook\b/,
+  onedrive: /\bonedrive\b/,
   teams: /\bteams\b/,
   calendar: /\b(?:calend[ae]r(?:io)?|agenda)\b/,
+  meet: /\b(?:google meet|(?:en|por|de|con) meet)\b/,
   sheets: /\b(?:google sheets|hoja de google|sheets)\b/,
   docs: /\b(?:google docs|documento de google)\b/,
   slides: /\b(?:google slides|presentacion de google)\b/,
@@ -92,7 +97,10 @@ export function conversationScope(
   let scope: ConversationScope | null = null;
   for (const message of input.messages) {
     if (message.role !== "user") continue;
-    const text = normalized(latestUserText([message]));
+    const raw = latestUserText([message]);
+    const ask = readTaskBrief(raw) ?? raw;
+    const text = normalized(ask);
+    const renderOperation = renderRequest(ask);
     const requested = requestedSources(text);
     const excluded = excludedSources(text);
     for (const denied of excluded) requested.delete(denied);
@@ -112,7 +120,7 @@ export function conversationScope(
       noTools.test(text) ||
       noAccounts.test(text) ||
       excluded.size > 0;
-    const newOperation =
+    const newOperation = !!renderOperation ||
       /\b(?:abre|abrir|open|edita|guarda|save|crea|create|ejecuta|run|programa|schedule)\b[^.;!?\n]{0,65}\b(?:repositorio|repository|carpeta|folder|archivo|file|terminal|tarea|task|video)\b/.test(
         text,
       );
@@ -126,10 +134,14 @@ export function conversationScope(
       scope = noTools.test(text) ? new Set() : requested;
     } else if (
       !requested.size &&
+      !renderOperation &&
       !operation.test(text) &&
+      !(/\b(?:delega|encarga|crea|genera|renderiza|produce)\b/.test(text) &&
+        /\b(?:cortometraje|animacion|render|blender|3d|mp4)\b/.test(text)) &&
       ((math.test(text) && /\d/.test(text)) || (direct && followup.test(text)) ||
         /^(?:[¿¡]?\s*(?:hola|gracias|hello|thanks|que fecha es hoy|que dia es hoy|what day is it|what is today's date))[?! .]*$/.test(text) ||
-        (/^(?:traduce|translate|resume|summarize|reescribe|rewrite)\b/.test(text) &&
+        ((/^(?:traduce|translate|resume|summarize|reescribe|rewrite)\b/.test(text) ||
+          /^(?:redacta\b[^:]+\bcon (?:esta informacion|estos datos|este texto)|draft\b[^:]+\busing (?:this information|the following))\s*:/.test(text)) &&
           /[:«“"]/.test(latestUserText([message]))))
     ) {
       scope = new Set();
@@ -150,7 +162,8 @@ export function scopedTools(
     if (scope.has("publicWeb") && researchRoleOfTool(vendor, name)) return true;
     if (vendor === "google-workspace")
       return (
-        (scope.has("calendar") && name.startsWith("calendar_")) ||
+        (scope.has("calendar") && name.startsWith("calendar_") && name !== CALENDAR_CREATE_MEET) ||
+        (scope.has("meet") && [CALENDAR_CREATE_MEET, "calendar_get_event", "calendar_list_events"].includes(name)) ||
         (scope.has("gmail") && name.startsWith("gmail_"))
       );
     if (vendor === "google-drive") {
@@ -165,6 +178,7 @@ export function scopedTools(
     return (
       (scope.has("outlook") &&
         ["microsoft-outlook", "microsoft-outlook-personal"].includes(vendor)) ||
+      (scope.has("onedrive") && vendor === "microsoft-onedrive") ||
       (scope.has("teams") && vendor === "microsoft-teams") ||
       (scope.has("excel") && vendor === "excel-live") ||
       (scope.has("routines") && vendor === "routines")
@@ -193,12 +207,12 @@ export function publicResearchTool(workflow: GrantedTool, question: string): Gra
     name: "research_public_question",
     description: "Research the public question provided in this turn with the independent researcher and Google Search.",
     parameters: z.strictObject({}),
-    execute: async () => workflow.execute({
+    execute: async (_args, execution) => workflow.execute({
       objective: question,
       tasks: [{ id: "research", role: "researcher", objective: question,
         acceptance: ["Answer the public question using verifiable public sources."],
         dependsOn: [], requiredTools: ["googleSearch"] }],
-    }),
+    }, execution),
   };
 }
 

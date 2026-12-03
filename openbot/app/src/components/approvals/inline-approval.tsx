@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
-import { personWasAsked } from "@/lib/approval-view";
+import type { ReactNode } from "react";
 import {
   approvalInboxOptions,
   decideApprovalMutationOptions,
@@ -11,13 +10,8 @@ import { ApprovalCard } from "./approval-card";
  * A pending approval, drawn in the conversation where the action it holds would have been.
  *
  * The same request as the Inbox, read from the same owner-scoped inbox, so a decision made in
- * either place is the one decision. Once decided the server runs the action exactly once and
- * continues the conversation, and this gives the line back to the tool's own renderer, under a
- * folded card saying who decided. A request the gate never put to the person (a saved rule allowed
- * it) leaves no card behind.
- *
- * The folded card is a new card, so it is told when it replaces a waiting one this screen showed:
- * then its line and pill arrive rather than being drawn still, as they would be read back.
+ * either place is the one decision. Once decided, the tool's renderer resumes without an
+ * additional approval receipt in the conversation.
  */
 export function InlineApproval({
   toolCallId,
@@ -34,20 +28,10 @@ export function InlineApproval({
         (candidate) => candidate.action.toolCallId === toolCallId,
       )
     : undefined;
-  const [sawWaiting, setSawWaiting] = useState(false);
-  if (request?.status === "pending" && !sawWaiting) setSawWaiting(true);
-  if (!request) return <>{fallback}</>;
-  if (request.status !== "pending") {
-    if (!personWasAsked(request) || !request.decision) return <>{fallback}</>;
-    return (
-      <div className="space-y-2">
-        <ApprovalCard compact decidedNow={sawWaiting} request={request} />
-        {fallback}
-      </div>
-    );
-  }
+  if (request?.status !== "pending") return <>{fallback}</>;
   return (
     <ApprovalCard
+      chat
       busy={decision.isPending}
       error={decision.error?.message ?? null}
       onDecide={(choice) => decision.mutate({ id: request.id, choice })}

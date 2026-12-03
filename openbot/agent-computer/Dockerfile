@@ -32,6 +32,15 @@ RUN python3 -m venv /opt/openduet-office \
   && /opt/openduet-office/bin/pip install --no-cache-dir -r /opt/office-requirements.txt
 ENV PATH="/opt/openduet-office/bin:${PATH}"
 
+ARG INSTALL_REEL_AUDIO=false
+COPY agent-computer/reel-audio-requirements.txt /opt/reel-audio-requirements.txt
+RUN if [ "$INSTALL_REEL_AUDIO" = true ]; then \
+      python3 -m venv /opt/openduet-reels-v1 \
+      && /opt/openduet-reels-v1/bin/pip install --no-cache-dir -r /opt/reel-audio-requirements.txt \
+      && /opt/openduet-reels-v1/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-base', revision='ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66', local_dir='/opt/openduet-reel-whisper-base', allow_patterns=['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'])" \
+      && echo 'd01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9  /opt/openduet-reel-whisper-base/model.bin' | sha256sum -c -; \
+    fi
+
 WORKDIR /app
 # The lockfile as well as the manifest: `--frozen-lockfile` with no lockfile present resolves afresh
 # and exits 0, so the file has to be here for the flag to mean anything.
@@ -40,7 +49,7 @@ RUN bun install --frozen-lockfile
 
 COPY agent-computer/src ./src
 # Runtime helpers resolve from /app/src to /shared in this independent deployable.
-COPY shared/file-download.ts shared/file-read.ts /shared/
+COPY shared/browser-viewport.ts shared/file-download.ts shared/file-read.ts shared/file-list.ts /shared/
 
 # Durable working directory. Bot-produced files that must survive replacement live here.
 RUN mkdir -p /workspace

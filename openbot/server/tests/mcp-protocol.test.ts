@@ -120,6 +120,37 @@ describe("listing what a server offers", () => {
 });
 
 describe("calling a tool", () => {
+  test("reuses the handshake for one workflow and credential, and drops a failed session", async () => {
+    let handshakes = 0;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const body = request.method === "POST" ? await request.text() : undefined;
+        if (body && JSON.parse(body).method === "initialize") handshakes++;
+        const headers = new Headers(request.headers);
+        headers.delete("host");
+        return fetch(url, { method: request.method, headers, body });
+      },
+    });
+    try {
+      const connection = { url: proxy.url.href, token: "first", sessionScope: "workflow-a" };
+      const search = (options: typeof connection) =>
+        callTool(options, "search_issues", { query: "billing" });
+      expect((await search(connection)).text).toBe("Found 2 issues for billing");
+      expect((await search(connection)).session).toBe("reused");
+      expect(handshakes).toBe(1);
+      expect((await search({ ...connection, token: "second" })).session).toBe("opened");
+      expect((await search({ ...connection, sessionScope: "workflow-b" })).session).toBe("opened");
+      expect(handshakes).toBe(3);
+      expect((await callTool(connection, "always_fails", {})).isError).toBe(true);
+      expect((await search(connection)).session).toBe("opened");
+      expect(handshakes).toBe(4);
+    } finally {
+      await proxy.stop(true);
+    }
+  });
+
   test("sends the arguments and returns what came back", async () => {
     const result = await callTool({ url }, "search_issues", {
       query: "billing",

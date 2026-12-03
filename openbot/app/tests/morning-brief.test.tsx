@@ -436,7 +436,7 @@ describe("the transcript on a later day", () => {
     ).toBe(0);
     // The brief is not the person speaking, so nothing reads "Seen" under it.
     await settleReactWork();
-    expect(view.queryByText("Seen")).toBeNull();
+    expect(view.container.querySelector('[data-slot="message-receipt"]')).toBeNull();
   });
 
   test("its first row is held at the top, so a tall brief arrives top first rather than bottom first", async () => {

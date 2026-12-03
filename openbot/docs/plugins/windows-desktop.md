@@ -25,9 +25,11 @@ Variables privadas de `.env` (no contienen credenciales):
 - `OPENDUET_WINDOWS_PYTHON`: Python del entorno de esa misma instalación.
 
 Solo ese propietario, mediante el agente `openduet` y sus permisos de herramientas,
-puede acceder. La configuración inicial admite Calculadora, Bloc de notas y Paint.
-Ampliar aplicaciones requiere revisar la lista de procesos y sus riesgos.
-El especialista `visual` puede recibir estas herramientas si el orquestador delega.
+puede acceder. El Agente Visual puede abrir, observar y usar clics, texto y teclas
+permitidas en Calculadora, Bloc de notas, Paint, Word, Excel, Chrome y VS Code.
+Reconoce las ventanas mediante el ejecutable, la clase de ventana, el título y el
+PID que Windows devuelve. La captura de accesibilidad se limita a la ventana
+autorizada que está en primer plano.
 
 ## Herramientas y límites
 
@@ -35,11 +37,19 @@ El especialista `visual` puede recibir estas herramientas si el orquestador dele
 `press_key`, `press_keys` y `scroll`. Solo `list_windows` y `snapshot` son lecturas; las otras
 se clasifican como escrituras y conservan la política de aprobación y auditoría de OpenDuet.
 
+Para abrir las cuatro aplicaciones nuevas, usa `open_app` con `word`, `excel`,
+`chrome` o `vscode`. Se buscan ejecutables en las carpetas habituales de instalación
+y se usan argumentos fijos para abrir una ventana nueva, sin documentos, proyectos
+ni sitios indicados por el agente. `list_windows` acepta el mismo identificador
+como filtro. La apertura se confirma al observar una ventana nueva con identidad
+coincidente. Si aún no se observa, consulta el inventario antes de reintentar.
+
 Flujo: listar/abrir → enfocar ventana exacta → observar → decidir una acción con
 el `snapshotId` devuelto → comprobar la nueva observación. Cada entrada consume
 su observación; caduca a los diez minutos. Justo antes de cada entrada se captura
-otra vez el árbol y se compara con el observado por el modelo. Si cambió, la acción
-se omite y se devuelve la observación nueva. Esto permite esperar una aprobación
+otra vez el árbol. En Word, Excel, Chrome y VS Code se comprueba que el control
+observado siga en la misma posición o conserve el foco, según la acción. Si cambió
+la ventana o el control, se omite la entrada. Esto permite esperar una aprobación
 o la cola del modelo sin actuar sobre una interfaz antigua. Se comprueban propietario,
 agente, proceso permitido, ventana, foco, PID y geometría. Los puntos deben proceder
 del árbol observado y estar dentro del contenido de la ventana. Los fallos no
@@ -66,7 +76,7 @@ diálogos de abrir/guardar como. La telemetría del paquete está desactivada.
 
 El inventario Win32 auxiliar es de solo lectura. Las acciones de escritorio las
 ejecuta el servidor Windows MCP. Los controles nativos de intervención del usuario
-del paquete se conservan. Otros programas siguen fuera del alcance inicial.
+del paquete se conservan.
 
 El adaptador `windows-desktop-server.py` hereda las acciones oficiales. Obtiene
 ventanas y foco por Win32 y limita la extracción UIA a procesos autorizados antes

@@ -69,6 +69,7 @@
   --duet-card: #ffffff;
   --duet-bubble: #ececf0;
   --duet-user: #e7e3f7;
+  --duet-reply: #4169e1;
   --duet-ink: #18181b;
   --duet-ink-2: #55555e;
   --duet-ink-3: #6b6b75;
@@ -199,6 +200,7 @@
   --duet-card: #1c1c1f;
   --duet-bubble: #26262b;
   --duet-user: #2f2845;
+  --duet-reply: #3456c5;
   --duet-ink: #f4f4f5;
   --duet-ink-2: #a1a1aa;
   --duet-ink-3: #8e8e98;
@@ -312,6 +314,7 @@ body {
   --color-duet-card: var(--duet-card);
   --color-duet-bubble: var(--duet-bubble);
   --color-duet-user: var(--duet-user);
+  --color-duet-reply: var(--duet-reply);
   --color-duet-ink: var(--duet-ink);
   --color-duet-ink-2: var(--duet-ink-2);
   --color-duet-ink-3: var(--duet-ink-3);
@@ -366,7 +369,7 @@ body {
  *   type-body     17/23  task and card titles
  *   type-message  15/23  conversation text
  *   type-sub      15/20  status lines, chips, the composer, section headers, buttons
- *   type-caption  13/16  captions, the pill, tab labels, the footer, "Seen", timestamps, tags
+ *   type-caption  13/16  captions, the pill, tab labels, the footer, timestamps, tags
  */
 @utility type-display {
   font-size: 1.5rem;
@@ -694,6 +697,84 @@ body {
   place-items: center;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  [data-chat-enter] :is([data-slot="bubble"], [data-agent-progress]),
+  [data-reply-enter="true"],
+  [data-dialog-pop]:not([data-ending-style], [data-morph-hidden]),
+  :is([data-slot="dialog-content"], [data-slot="sheet-content"])[data-open] {
+    animation: duet-dialog-pop 210ms var(--duet-ease-out);
+  }
+
+  :is([data-slot="bubble"], [data-agent-progress]) {
+    transform-origin: left bottom;
+  }
+
+  [data-slot="bubble"][data-align="end"] {
+    transform-origin: right bottom;
+  }
+}
+
+/* Independent scale preserves dialog centering, sheet travel and scroll geometry. */
+@keyframes duet-dialog-pop {
+  from { scale: 0.955; }
+  70% { scale: 1.008; }
+  to { scale: 1; }
+}
+
+.chat-actor-ink {
+  color: var(--agent-color, var(--duet-accent));
+}
+
+.dark .chat-actor-ink {
+  color: var(--agent-color-dark, var(--duet-accent));
+}
+
+[data-chat-agent] {
+  --chat-bubble-fill: color-mix(in srgb, var(--agent-color) 22%, var(--duet-card));
+}
+
+.dark [data-chat-agent] {
+  --chat-bubble-fill: color-mix(in srgb, var(--agent-color-dark) 24%, var(--duet-card));
+}
+
+[data-chat-agent] > [data-slot="bubble-content"] {
+  background-color: var(--chat-bubble-fill);
+}
+
+[data-chat-agent][data-tool-state] > [data-slot="bubble-content"],
+.chat-tool-line {
+  background-color: color-mix(in srgb, var(--agent-color) 70%, #1c1c1f);
+}
+
+.dark [data-chat-agent][data-tool-state] > [data-slot="bubble-content"],
+.dark .chat-tool-line {
+  background-color: color-mix(in srgb, var(--agent-color-dark) 24%, #1c1c1f);
+}
+
+[data-chat-agent][data-tool-state] [data-slot="bubble-content"] [data-slot="chat-speaker"] {
+  color: color-mix(in srgb, var(--agent-color-dark) 35%, white);
+}
+
+[data-chat-agent="orchestrator"][data-agent-final] > [data-slot="bubble-content"] {
+  background-color: var(--duet-reply);
+  color: white;
+}
+
+[data-chat-agent="orchestrator"][data-agent-final] [data-slot="chat-speaker"] {
+  color: inherit;
+}
+
+/* Nested Markdown on the orchestrator's royal-blue conclusion has its own contrast palette. */
+[data-chat-agent="orchestrator"] [data-slot="agent-reply"] {
+  --background: #253d8f;
+  --foreground: #fff;
+  --muted: #284399;
+  --muted-foreground: #f5f7ff;
+  --sidebar: #253d8f;
+  --border: #a8bbf6;
+  --ring: #fff;
+}
+
 /* Keep wide formulae inside the conversation, including on narrow screens. */
 .chat-markdown .katex-display {
   max-width: 100%;
@@ -741,4 +822,35 @@ body {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* The white center stays legible against the light chat surface as well. */
+.position-hit {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 5px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .task-caption { animation: task-caption-enter 220ms ease-out; }
+  @keyframes task-caption-enter { from { opacity: 0; transform: translateX(5px); } }
+}
+.position-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #83838b;
+}
+.position-hit[aria-current="step"] .position-dot {
+  width: 8px;
+  height: 8px;
+  background: white;
+  border: 1px solid #64646e;
+}
+.position-hit:focus-visible { outline: 2px solid var(--duet-accent); outline-offset: -2px; }
+@media (forced-colors: active) {
+  .position-dot { background: GrayText; forced-color-adjust: none; }
+  .position-hit[aria-current="step"] .position-dot { background: Highlight; border-color: Highlight; }
 }

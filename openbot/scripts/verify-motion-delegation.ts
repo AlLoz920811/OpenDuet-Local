@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { motionRoles, motionTeamName } from "../server/src/openduet/multiagent/motion";
 
 const OUTPUT_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -651,7 +652,7 @@ export function assessWorkflow(workflow: Workflow | undefined, reply: string) {
   };
 }
 
-const PROMPT = `Prueba controlada de la arquitectura Motion. Coordina mediante run_multi_agent_workflow un único DAG con seis tareas, usando los perfiles Auxiliar, Director, Guionista, Artista, Programador y Auditor. No uses start_task ni bots genéricos.
+const PROMPT = `Prueba controlada del equipo ${motionTeamName}. Coordina mediante run_multi_agent_workflow un único DAG con seis tareas, usando los perfiles Auxiliar, Director, Guionista, Artista, Programador y Auditor. No uses start_task ni bots genéricos.
 El encargo es sólo una propuesta técnica breve, no una producción: un sitio cinematográfico ficticio con frame1 bosque vacío, frame2 el mismo bosque con una persona junto al árbol, frame3 el bosque vacío idéntico al frame1. Son referencias hipotéticas, no hay archivos existentes.
 Auxiliar enumera las tres referencias hipotéticas suministradas, identificando que no son archivos; Director depende de Auxiliar y define las invariantes y encargo; Guionista depende de Director y define tres capítulos con intervalos contiguos de scroll y extremos coherentes; Artista depende de Guionista y propone cómo mantener cámara y luz; Programador depende de Guionista y Artista y propone pseudocódigo para scroll reversible sin estados vacíos; Auditor depende de todos y comprueba las propuestas recibidas, enumerando cualquier incoherencia.
 Cada perfil debe leer su skill asignada pertinente mediante motion_read_skill antes de responder. Su entregable es texto de máximo 180 palabras, con evidencia del contrato leído; no deben guardar archivos, ejecutar comandos ni inventar imágenes o resultados de rendimiento. Los criterios de aceptación deben evaluar exclusivamente estas propuestas, no exigir un sitio construido, renders o pruebas en dispositivos. No generes medios, no publiques, no contactes a nadie, no crees recursos. Devuelve el workflowId, estado final, roles/modelos utilizados y el resumen del Auditor. Si una tarea espera permisos o falla, informa el estado real sin repetir efectos.`;
@@ -701,9 +702,9 @@ export async function verify(args: string[]) {
     const catalog = await api<{ profiles: unknown[] }>(
       "/api/multi-agent/models",
     );
-    if (catalog.profiles?.length !== 11)
+    if (catalog.profiles?.length !== motionRoles.length)
       throw new Error(
-        "The running API must expose eleven Motion profiles before testing.",
+        `The running API must expose ${motionRoles.length} ${motionTeamName} profiles before testing.`,
       );
     await save(out, "profiles.json", catalog.profiles);
     const { channel } = await api<{ channel: Run["channel"] }>(

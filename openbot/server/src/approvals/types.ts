@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { Message } from "@ag-ui/client";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
@@ -38,6 +39,7 @@ export type ApprovalPolicyOutcome = {
     | "personal_rule"
     | "auto_review"
     | "default"
+    | "creative_request"
     /** The person already declined this action, or an equivalent, earlier in this conversation. */
     | "person_declined";
   reason: string;
@@ -58,6 +60,8 @@ export {
 };
 
 export type ApprovalCandidate = {
+  /** Set by the media gateway for an exact action of a server-bound, explicit chat order. */
+  explicitCreativeRequest?: true;
   actorId: string;
   botId: string;
   toolRef: string;
@@ -77,7 +81,9 @@ export type ApprovalCandidate = {
    */
   personAnswered?: boolean;
 };
+export const requestingAgent = new AsyncLocalStorage<string>();
 export type ApprovalAction = ApprovalCandidate & {
+  requesterRole?: string;
   runId: string;
   threadId: string;
   toolCallId: string;
@@ -103,6 +109,11 @@ export type ApprovalRecord = {
   decidedAt: Date | null;
   consumedAt: Date | null;
   completedAt: Date | null;
+};
+/** Data needed to review an approval, without the conversation snapshot used to resume it. */
+export type ApprovalInboxRecord = Omit<ApprovalRecord, "action" | "result"> & {
+  action: Pick<ApprovalAction, "botId" | "requesterRole" | "toolRef" | "effect" | "scope" | "threadId" | "toolCallId" | "args" | "target" | "policy">;
+  result: { error?: string } | null;
 };
 /**
  * An action class and what happens to it. `botId`, `toolRef`, `effect` and `scope` (the target) are
@@ -212,6 +223,7 @@ export type ApprovalStore = {
   open(action: ApprovalAction): Promise<ApprovalRecord>;
   get(ownerUserId: string, id: string): Promise<ApprovalRecord>;
   list(ownerUserId: string): Promise<ApprovalRecord[]>;
+  listForInbox?(ownerUserId: string): Promise<ApprovalInboxRecord[]>;
   /** Every request one run of a Bot opened. Without it, the recent ones in `list` are searched. */
   forRun?(ownerUserId: string, runId: string): Promise<ApprovalRecord[]>;
   decide(
@@ -345,6 +357,7 @@ export function approvalAction(candidate: ApprovalCandidate): ApprovalAction {
     .digest("hex");
   return {
     ...candidate,
+    ...(requestingAgent.getStore() ? {requesterRole:requestingAgent.getStore()} : {}),
     continuation,
     runId: continuation.runId,
     threadId: continuation.threadId,

@@ -142,7 +142,9 @@ export const ACCEPTED_TEXT_MIME = [
  * have been through here first or the two gates disagree about the same file.
  */
 export function mediaTypeOf(mimeType: string): string {
-  return mimeType.toLowerCase().split(";")[0].trim();
+  const type = mimeType.toLowerCase().split(";")[0].trim();
+  if (type === "audio/x-wav" || type === "audio/wave" || type === "audio/x-pn-wav") return "audio/wav";
+  return type === "audio/mp3" ? "audio/mpeg" : type;
 }
 
 /**
@@ -169,9 +171,12 @@ export function namesNoFormat(mimeType: string): boolean {
   return !mediaType.includes("/") || MIME_NAMES_NOTHING.has(mediaType);
 }
 
+export const ACCEPTED_CREATIVE_MEDIA_MIME = ["video/mp4", "audio/mpeg", "audio/wav"] as const;
+
 export type AttachmentKind =
   | "image"
   | "text"
+  | "media"
   | "unsupported-image"
   | "unsupported";
 
@@ -200,6 +205,7 @@ export function classifyAttachment(mimeType: string): AttachmentKind {
     return "image";
   }
   if (mediaType.startsWith("image/")) return "unsupported-image";
+  if ((ACCEPTED_CREATIVE_MEDIA_MIME as readonly string[]).includes(mediaType)) return "media";
   if ((ACCEPTED_TEXT_MIME as readonly string[]).includes(mediaType)) {
     return "text";
   }

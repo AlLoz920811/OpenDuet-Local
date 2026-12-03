@@ -43,7 +43,6 @@ export const checkPageMutationOptions = (
           ? current
           : page,
       );
-      await queryClient.invalidateQueries({ queryKey: pageKeys.list });
     },
   });
 export const deletePageMutationOptions = (
@@ -58,8 +57,7 @@ export const deletePageMutationOptions = (
         method: "DELETE",
         fallback: "No pude borrar esta página. Prueba de nuevo.",
       }),
-    onSuccess: async () => {
+    onSuccess: () => {
       queryClient.removeQueries({ queryKey: pageKeys.detail(id) });
-      await queryClient.invalidateQueries({ queryKey: pageKeys.list });
     },
   });

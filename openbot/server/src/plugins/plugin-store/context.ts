@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { connectAppRefusal } from "@openbot/shared/connect-prompt";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { recordAuditEvent } from "../../audit";
@@ -64,6 +65,18 @@ import {
  */
 export function createStoreContext(options: PluginStoreOptions) {
   const { database, auditStore, credentials, encryptionKey } = options;
+  const imageAccess = new Map<string, {
+    fingerprint: string;
+    token: string;
+    expiresAt: number;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+
+  function forgetImageAccess(key: string) {
+    const entry = imageAccess.get(key);
+    if (entry) clearTimeout(entry.timer);
+    imageAccess.delete(key);
+  }
   /*
    * Held rather than resolved, because the transport is a property of the entry and is not known
    * until a call names one. An injected vendor still wins over both, which is what keeps a test able
@@ -446,11 +459,9 @@ export function createStoreContext(options: PluginStoreOptions) {
    * connect, happened to be able to see — which returns a confident answer assembled from documents
    * the person asking cannot open, and looks exactly like a correct answer.
    *
-   * Nothing is cached on any path, and only on the `person-oauth` one is that a decision. There, the
-   * refresh token is exchanged for an access token per call and the access token is thrown away, so
-   * there is no stored copy of anybody's access for a disconnect to have to find. That costs a round
-   * trip to the vendor's token endpoint on every call, which is the price of revocation being
-   * complete by construction rather than by cleanup. The other two paths have nothing to cache: a
+   * Normally the personal refresh token is exchanged per call. The image workflow can reuse its
+   * access token briefly after checking the client, grant and locked vault row again. A disconnect
+   * therefore prevents reuse even while the short-lived token is still in memory. A
    * `deployment-token` is decrypted out of the vault per call, and a `brokered` key is never held
    * here at all.
    */
@@ -474,6 +485,7 @@ export function createStoreContext(options: PluginStoreOptions) {
      * {@link accountRefFor} below. Absent for a path with no such gate, the tool refresh.
      */
     gatedMode?: AccountMode | null,
+    imageSessionScope?: string,
   ): Promise<{ token?: string; vendorUserId?: string }> {
     /*
      * A brokered app, where the deployment holds one key and Composio keeps the accounts apart.
@@ -943,7 +955,7 @@ export function createStoreContext(options: PluginStoreOptions) {
       /** The credential whose refresh token went to the vendor, once one has. */
       let presented: string | null = null;
       try {
-        return await database.transaction(async (transaction) => {
+        const result = await database.transaction(async (transaction) => {
           const [current] = await transaction
             .select({
               credentialId: mcpUserCredentials.credentialId,
@@ -994,12 +1006,20 @@ export function createStoreContext(options: PluginStoreOptions) {
               null,
             );
           }
+          const fingerprint = (encryptedValue: string) => createHash("sha256")
+            .update(JSON.stringify([row.id, actorId, current.credentialId, stored.client, encryptedValue]))
+            .digest("hex");
+          const cached = imageSessionScope ? imageAccess.get(imageSessionScope) : undefined;
+          if (cached && cached.expiresAt > Date.now() && cached.fingerprint === fingerprint(locked.encryptedValue))
+            return { token: cached.token };
+
           const refreshToken = await decryptSecret(
             encryptionKey,
             locked.encryptedValue,
           );
 
           presented = current.credentialId;
+          const issuedAfter = Date.now();
           const minted = await exchangeRefreshToken({
             tokenUrl,
             client: stored.client,
@@ -1012,6 +1032,7 @@ export function createStoreContext(options: PluginStoreOptions) {
            * and writing either would be inventing a rotation, at the cost of a needless
            * re-encryption of every connection on every call.
            */
+          let encryptedValue = locked.encryptedValue;
           if (minted.refreshToken && minted.refreshToken !== refreshToken) {
             /*
              * The vendor rotated the grant: the token we were just shown is now the only valid one.
@@ -1022,7 +1043,7 @@ export function createStoreContext(options: PluginStoreOptions) {
              * In this transaction, so it commits with the lock that made the exchange ours: written
              * outside it, the next replica in line would wake to the token this one just spent.
              */
-            await rotateConnectionToken(
+            encryptedValue = await rotateConnectionToken(
               {
                 credentialId: current.credentialId,
                 refreshToken: minted.refreshToken,
@@ -1031,9 +1052,30 @@ export function createStoreContext(options: PluginStoreOptions) {
             );
           }
 
-          return { token: minted.accessToken };
+          const lifetime = minted.expiresInSeconds ?? 0;
+          const expiresAt = issuedAfter + Math.min(15_000, (lifetime - 2) * 1000);
+          return {
+            token: minted.accessToken,
+            access: imageSessionScope && expiresAt > Date.now()
+              ? { fingerprint: fingerprint(encryptedValue), expiresAt }
+              : undefined,
+          };
         });
+        if (imageSessionScope && result.access) {
+          forgetImageAccess(imageSessionScope);
+          if (imageAccess.size >= 16) {
+            const oldest = imageAccess.keys().next().value;
+            if (oldest !== undefined) forgetImageAccess(oldest);
+          }
+          const timer = setTimeout(
+            () => forgetImageAccess(imageSessionScope), Math.max(0, result.access.expiresAt - Date.now()),
+          );
+          timer.unref();
+          imageAccess.set(imageSessionScope, { ...result.access, token: result.token, timer });
+        }
+        return { token: result.token };
       } catch (error) {
+        if (imageSessionScope) forgetImageAccess(imageSessionScope);
         /*
          * THE VENDOR DISOWNED THE GRANT, NOT THE CLIENT. A refresh token answered `invalid_grant`
          * will never be honoured again, and until now nothing here wrote that down: the connection
@@ -1247,12 +1289,14 @@ export function createStoreContext(options: PluginStoreOptions) {
      * statement timeout rather than rotate.
      */
     executor?: CredentialExecutor,
-  ): Promise<void> {
+  ): Promise<string> {
+    const encrypted = await encryptSecret(encryptionKey, input.refreshToken);
     await credentials.updateSecret(
       input.credentialId,
-      await encryptSecret(encryptionKey, input.refreshToken),
+      encrypted,
       executor,
     );
+    return encrypted;
   }
 
   /** The one vault key a server's OAuth client is ever stored under. */

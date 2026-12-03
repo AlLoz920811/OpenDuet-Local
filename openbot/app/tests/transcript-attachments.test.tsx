@@ -167,6 +167,16 @@ function anchoredRows(container: HTMLElement): (string | null)[] {
   ).map((row) => row.getAttribute("data-message-id"));
 }
 
+test("a sent attachment with or without a caption has no read indicator", () => {
+  const photo = imagePart(attachmentUrl("att-image"), "foto.png");
+  for (const parts of [[photo], [photo, textPart("Revisa la foto")]]) {
+    const view = renderTranscript([userMessage(parts)]);
+    expect(view.queryByTitle("Visto")).toBeNull();
+    expect(view.container.querySelector('[data-slot="message-receipt"], .tabler-icon-checks')).toBeNull();
+    view.unmount();
+  }
+});
+
 test("an image attachment renders as an img carrying the attachment url", () => {
   const url = attachmentUrl("att-image");
   const { getByRole } = renderTranscript([
@@ -221,7 +231,7 @@ test("a turn that is only an attachment is still waited on", () => {
     { busy: true },
   );
 
-  expect(getByRole("status").textContent).toBe("Pensando");
+  expect(getByRole("status").textContent).toContain("Voy a revisar tu solicitud.");
 });
 
 test("a turn that is only an attachment anchors the scroller on itself", () => {

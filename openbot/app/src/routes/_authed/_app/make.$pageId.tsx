@@ -2,8 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { PageSheet, useCloseSheet } from "@/components/duet/page-sheet";
 
 /**
- * One thing the Bot made, open over the Make grid. Also where a `/make/<id>` link lands on its own,
- * and where an older `/pages/<id>` link is sent. There is no conversation here, so its rows are still.
+ * Open a saved page directly from a historical `/make/<id>` or `/pages/<id>` link.
  */
 export const Route = createFileRoute("/_authed/_app/make/$pageId")({
   component: PageRoute,
@@ -12,6 +11,6 @@ export const Route = createFileRoute("/_authed/_app/make/$pageId")({
 function PageRoute() {
   const { pageId } = Route.useParams();
   const navigate = Route.useNavigate();
-  const close = useCloseSheet(() => void navigate({ to: "/make" }));
+  const close = useCloseSheet(() => void navigate({ to: "/" }));
   return <PageSheet key={pageId} onClose={close} pageId={pageId} />;
 }

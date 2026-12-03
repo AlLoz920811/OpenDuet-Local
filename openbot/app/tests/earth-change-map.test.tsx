@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { earthMapGeoJson } from "@openbot/shared/earth-change-map";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { markUntrusted } from "../../server/src/untrusted-content";
 import { EarthChangeMap } from "../src/components/channels/earth-change-map";
 import {
@@ -9,6 +10,7 @@ import {
   readDelegatedEarthMaps,
   readEarthMapResult,
 } from "../src/lib/copilot/earth-change-map-tool";
+import { approvalInboxOptions } from "../src/lib/approvals";
 import { earthMapFixture } from "./earth-change-map.fixture";
 
 beforeAll(() => GlobalRegistrator.register({ url: "http://localhost:3010" }));
@@ -116,35 +118,86 @@ test("chat renders and interacts with the exact map returned by a delegated work
     earthMapFixture,
   );
   const view = render(<DelegatedEarthMapCard result={serialized} />);
-  expect(
-    view
-      .getByRole("link", { name: "Ver actividad de los agentes" })
-      .getAttribute("href"),
-  ).toBe("/agents");
   expect(view.getByRole("img")).toBeTruthy();
   fireEvent.change(view.getByLabelText("Consultar celda del mapa"), {
     target: { value: "1" },
   });
   expect(view.getByText(/Celda 2: similitud 0.5/)).toBeTruthy();
 });
-test("compact workflow progress without an objective preserves the map and visible status", () => {
+test("the delegated map renders without a workflow summary or identifier", () => {
   const { id, status, tasks } = delegatedFixture();
   const serialized = JSON.stringify({ id, status, tasks });
   expect(readDelegatedEarthMaps(serialized)).toEqual([
     { toolCallId: "synthetic-area-call", map: earthMapFixture },
   ]);
   const view = render(<DelegatedEarthMapCard result={serialized} />);
-  fireEvent.click(view.container.querySelector("summary")!);
-  expect(view.container.querySelector("details")!.open).toBe(true);
-  expect(view.getByText(/^Completado ·/)).toBeTruthy();
+  expect(view.queryByText("Completado")).toBeNull();
   expect(
-    view
-      .getByRole("link", { name: "Ver actividad de los agentes" })
-      .getAttribute("href"),
-  ).toBe("/agents");
+    view.queryByRole("link", { name: "Ver actividad de los agentes" }),
+  ).toBeNull();
+  expect(view.container.textContent).not.toContain(id);
   expect(view.getByRole("img")).toBeTruthy();
   expect(view.queryByText(serialized)).toBeNull();
 });
+test("a delegated workflow exposes the approval pause and updates it when resolved", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  });
+  const key = approvalInboxOptions().queryKey;
+  const inbox = {
+    enabled: true,
+    requests: [
+      {
+        id: "approval-focus",
+        status: "pending",
+        createdAt: "2026-11-24T00:00:00.000Z",
+        action: {
+          botId: "openduet",
+          threadId: "conversation",
+          toolRef: "windows-desktop/focus_window",
+          toolCallId: "focus",
+          effect: "computer_act",
+          scope: "desktop",
+          args: {},
+          target: {},
+        },
+      },
+    ],
+    questions: [],
+    rules: [],
+    teamRules: [],
+  };
+  client.setQueryData(key, inbox);
+  const result = JSON.stringify({
+    id: "navigation",
+    status: "waiting",
+    tasks: [
+      {
+        id: "read-heading",
+        role: "visual",
+        model: "gpt-6.1-terra",
+        status: "waiting",
+        pendingAction: [
+          { callId: "focus", tool: "mcp__windows-desktop__focus_window" },
+        ],
+      },
+    ],
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DelegatedEarthMapCard result={result} />
+    </QueryClientProvider>,
+  );
+  expect(view.getByRole("button", { name: "Permitir una vez" })).toBeTruthy();
+  expect(view.queryByText("Trabajo multiagente")).toBeNull();
+  await act(async () => {
+    client.setQueryData(key, { ...inbox, requests: [] });
+  });
+  await waitFor(() =>
+    expect(view.queryByRole("button", { name: "Permitir una vez" })).toBeNull(),
+  );
+});
+
 test("delegated map reader rejects incomplete maps and does not promote model prose to observed data", () => {
   const run = delegatedFixture();
   expect(readDelegatedEarthMaps("Refused. No access.")).toEqual([]);

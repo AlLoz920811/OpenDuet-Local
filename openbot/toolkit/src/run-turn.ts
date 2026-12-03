@@ -57,6 +57,7 @@ import type {
 import { EventType } from "@ag-ui/client";
 import { agentExecutionTimeoutMs } from "@openbot/shared/agent-execution";
 import { NOT_SHOWN } from "@openbot/shared/component-markers";
+import { ORCHESTRATOR_FAILURE_METADATA, pilotExecution } from "@openbot/shared/pilot-execution";
 import { frameFiring } from "@openbot/shared/routine-firing";
 import { SELECTED_SKILLS_CONTEXT } from "@openbot/shared/selected-skills";
 import type { ApprovalContinuation } from "./continuation";
@@ -73,6 +74,19 @@ import { isLockConflict, keepLease, ThreadLockBusyError } from "./lease";
 import { TURN_LIMITS } from "./limits";
 import type { ComponentCatalog, TurnAdmission } from "./ports";
 import { historyOrEmpty } from "./thread-history";
+
+// Both operations are idempotent. Once the turn acquires its lease it uses the normal recovery path.
+async function retryThreadAccess<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "PlatformRequestError") throw error;
+    const status = (error as Error & { status?: number }).status;
+    if (status !== 502 && status !== 503 && status !== 504) throw error;
+    signal?.throwIfAborted();
+    return await operation();
+  }
+}
 
 /** Everything a headless turn needs, injectable so tests never dial a model. */
 export type TurnRunner = (input: {
@@ -729,12 +743,13 @@ export function createTurnRunner(options: {
       agentId,
       userId: ownerUserId,
     });
-    await intelligence.getOrCreateThread({
+    const thread = {
       threadId,
       userId: ownerUserId,
       agentId,
       ...(learningContainerId ? { learningContainerId } : {}),
-    });
+    };
+    const ready = retryThreadAccess(() => intelligence.getOrCreateThread(thread), signal);
 
     /*
      * History, seeded by us because nobody else will.
@@ -748,10 +763,20 @@ export function createTurnRunner(options: {
      * And sanitized on the way in — see {@link sanitizeSeededHistory}, which is the difference
      * between a routine that survives one interrupted chat turn and one that never fires again.
      */
-    const history = await historyOrEmpty(
-      () => intelligence.getThreadMessages({ threadId, userId: ownerUserId }),
-      { messages: [] as ThreadHistoryMessage[] },
-    );
+    // The bot is resolved as this owner and cannot execute until its history is loaded
+    // and its thread lease acquired. Resolve both independent reads in parallel.
+    const [history, agent] = await Promise.all([
+      ready.then(() =>
+        historyOrEmpty(
+          () => retryThreadAccess(
+            () => intelligence.getThreadMessages({ threadId, userId: ownerUserId }),
+            signal,
+          ),
+          { messages: [] as ThreadHistoryMessage[] },
+        ),
+      ),
+      buildAgentFor({ ownerUserId, agentId, initiator, ...(depth ? { depth } : {}) }),
+    ]);
 
     const seeded = sanitizeSeededHistory(history.messages.map(toAgentMessage));
     /*
@@ -787,12 +812,6 @@ export function createTurnRunner(options: {
      * ownership on every event and pushes them to the gateway, which is the whole reason this file
      * exists rather than a bare `runAgent`.
      */
-    const agent = await buildAgentFor({
-      ownerUserId,
-      agentId,
-      initiator,
-      ...(depth ? { depth } : {}),
-    });
     agent.threadId = threadId;
     agent.setMessages(messages);
     if (continuation) agent.setState(continuation.snapshot.state);
@@ -943,7 +962,14 @@ export function createTurnRunner(options: {
                   value,
                 );
               }
-              if (event.type !== EventType.RUN_ERROR || terminal) return;
+              if (terminal) return;
+              if (event.type === EventType.RUN_FINISHED && agentId === "openduet" &&
+                  event.metadata?.[ORCHESTRATOR_FAILURE_METADATA] === true &&
+                  !pilotExecution.getStore()?.recordWorkflowResult) {
+                terminal = new Error("El orquestador cerró el turno con un fallo. El resumen quedó en la conversación.");
+                terminal.name = "RoutineTurnRunError";
+              }
+              if (event.type !== EventType.RUN_ERROR) return;
               const message =
                 "message" in event && typeof event.message === "string"
                   ? event.message

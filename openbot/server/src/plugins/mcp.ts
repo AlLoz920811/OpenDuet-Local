@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -11,10 +12,8 @@ import { cutAtCodeUnits } from "../channels/text";
  * somewhere else would be a second place to forget the timeout, the credential handling or the size
  * cap, and nothing about the second one would look wrong in review.
  *
- * No connection is kept. A client is built, used and closed for every listing and every call.
- * Streamable HTTP makes that cheap, and a pooled session would mean one Bot's request could arrive
- * on a session another Bot's credential opened, which is a whole class of bug we simply decline to
- * have.
+ * A client is built and closed for ordinary calls. Image generation can reuse an idle
+ * client for the same workflow and resolved credential.
  */
 
 /** How long a server gets before we give up on it, for a listing and for a call. */
@@ -215,7 +214,7 @@ export type ListedTool = McpTool & {
 };
 
 export class McpServerError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly status?: number) {
     super(message);
     this.name = "McpServerError";
   }
@@ -227,6 +226,8 @@ type Connection = {
   token?: string;
   /** The header the token goes in, sent as stored, when the vendor does not read `Authorization`. */
   tokenHeader?: string;
+  /** Set by the server after authorization. Never taken from tool arguments. */
+  sessionScope?: string;
 };
 
 /**
@@ -346,39 +347,78 @@ export function authorizationHeader(token: string): string {
   return /^(basic|bearer)\s+\S/i.test(trimmed) ? trimmed : `Bearer ${trimmed}`;
 }
 
-/**
- * Build, use and close a client.
- *
- * The `finally` closes the transport whatever happened, because a thrown error is the case where a
- * leaked connection is most likely and least noticed.
- */
+const idleClients = new Map<string, { client: Client; timer: ReturnType<typeof setTimeout> }>();
+
+function takeIdleClient(key: string): Client | undefined {
+  const entry = idleClients.get(key);
+  if (!entry) return;
+  idleClients.delete(key);
+  clearTimeout(entry.timer);
+  return entry.client;
+}
+
+async function closeClient(client: Client) {
+  await client.close().catch(() => {});
+}
+
+function keepIdleClient(key: string, client: Client) {
+  const previous = takeIdleClient(key);
+  if (previous) void closeClient(previous);
+  if (idleClients.size >= 16) {
+    const oldest = idleClients.keys().next().value;
+    if (oldest !== undefined) {
+      const evicted = takeIdleClient(oldest);
+      if (evicted) void closeClient(evicted);
+    }
+  }
+  const timer = setTimeout(() => {
+    idleClients.delete(key);
+    void closeClient(client);
+  }, 20_000);
+  timer.unref();
+  idleClients.set(key, { client, timer });
+}
+
 async function withClient<T>(
   connection: Connection,
-  use: (client: Client) => Promise<T>,
+  use: (client: Client, session?: "opened" | "reused") => Promise<T>,
+  keep?: (result: T) => boolean,
 ): Promise<T> {
-  const transport = new StreamableHTTPClientTransport(new URL(connection.url), {
-    requestInit: connection.token
-      ? {
-          headers: connection.tokenHeader
-            ? { [connection.tokenHeader]: connection.token.trim() }
-            : { Authorization: authorizationHeader(connection.token) },
-        }
-      : undefined,
-  });
-  const client = new Client({ name: "openbot", version: "1.0.0" });
-
+  const key = keep && connection.sessionScope
+    ? createHash("sha256").update(JSON.stringify([
+        connection.sessionScope, connection.url, connection.token, connection.tokenHeader,
+      ])).digest("hex")
+    : undefined;
+  const idle = key ? takeIdleClient(key) : undefined;
+  const client = idle ?? new Client({ name: "openbot", version: "1.0.0" });
+  let retained = false;
   try {
-    await client.connect(transport);
-    return await use(client);
+    if (!idle) {
+      const transport = new StreamableHTTPClientTransport(new URL(connection.url), {
+        requestInit: connection.token
+          ? {
+              headers: connection.tokenHeader
+                ? { [connection.tokenHeader]: connection.token.trim() }
+                : { Authorization: authorizationHeader(connection.token) },
+            }
+          : undefined,
+      });
+      await client.connect(transport);
+    }
+    const result = await use(client, key ? (idle ? "reused" : "opened") : undefined);
+    if (key && keep?.(result)) {
+      keepIdleClient(key, client);
+      retained = true;
+    }
+    return result;
   } catch (error) {
     // Rewrapped so a caller never has to care whether the failure came from the transport, the
     // handshake or the call, and so the message that reaches an audit row and an admin page is one
     // sentence rather than a stack.
-    throw new McpServerError(vendorFailure(error));
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    throw new McpServerError(vendorFailure(error), typeof code === "number" ? code : undefined);
   } finally {
-    await client.close().catch(() => {
-      // A server that will not say goodbye is not a failure of the work that just succeeded.
-    });
+    if (!retained) await closeClient(client);
   }
 }
 
@@ -446,6 +486,7 @@ export type McpCallResult = {
   /** True when the server itself reported the call as an error rather than failing to answer. */
   isError: boolean;
   truncated: boolean;
+  session?: "opened" | "reused";
   /**
    * The vendor no longer holds the account this call was made in, though this deployment still has
    * a row for it. Only the Composio transport sets it, and only on an `isError` result; the store
@@ -467,17 +508,18 @@ export async function callTool(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<McpCallResult> {
-  return withClient(connection, async (client) => {
+  return withClient(connection, async (client, session) => {
     const result = await client.callTool(
       { name: toolName, arguments: args },
       undefined,
       { timeout: CALL_TIMEOUT_MS },
     );
 
+    const structuredUpload = toolName === "media_upload" && result.structuredContent && typeof result.structuredContent === "object" && /"upload_url"\s*:/.test(JSON.stringify(result.structuredContent));
     const { text, truncated } = resultText(
-      result.content,
+      structuredUpload ? [] : result.content,
       "structuredContent" in result ? result.structuredContent : undefined,
     );
-    return { text, isError: result.isError === true, truncated };
-  });
+    return { text, isError: result.isError === true, truncated, ...(session ? { session } : {}) };
+  }, (result) => !result.isError);
 }

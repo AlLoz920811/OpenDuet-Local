@@ -21,9 +21,11 @@ import {
   type ChangeEvent,
   type DragEvent,
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -150,6 +152,8 @@ export type ComposerProps = {
    * structured data instead of something it would have to re-parse out of the text.
    */
   onSubmit?: (draft: ComposerDraft) => void | Promise<void>;
+  /** Optional confirmation or enrichment before clearing or queuing the draft. */
+  prepareDraft?: (draft: ComposerDraft) => Promise<ComposerDraft | null> | undefined;
   /**
    * Park this message until the turn in flight is over, instead of refusing the keystroke.
    *
@@ -177,6 +181,8 @@ export type ComposerProps = {
    * connecting and restoring its history, and the composer is on screen throughout.
    */
   pending?: boolean;
+  /** A personal board accepts the next draft while it acknowledges earlier submissions. */
+  successiveSubmissions?: boolean;
   /**
    * Put the caret in the editor the first moment it can take one, and then leave it alone. For the
    * screens where typing is the next thing a person does — choosing a coworker answers the "to"
@@ -257,6 +263,8 @@ export type ComposerProps = {
   queuedAttachmentCount?: number;
   /** What the empty box says. "Message OpenDuet" in the app shell; "Ask anything" elsewhere. */
   placeholder?: string;
+  suggestion?: string;
+  suggestionKey?: string;
   /**
    * Called with the draft's plain text whenever it changes: typing, dictation, a send clearing the
    * box and a failed send putting the words back alike. The app shell's orb listens through it.
@@ -337,10 +345,12 @@ export function Composer({
   agents = [],
   commands = PLACEHOLDER_COMMANDS,
   onSubmit,
+  prepareDraft,
   onQueue,
   onStop,
   disabled = false,
   pending = false,
+  successiveSubmissions = false,
   autoFocus = false,
   channelId,
   stoppable,
@@ -349,13 +359,29 @@ export function Composer({
   // Nothing parked is the right answer for every caller without a queue, which is most of them.
   queuedAttachmentCount = 0,
   placeholder = "Pregunta lo que quieras",
+  suggestion,
+  suggestionKey,
   onTextChange,
 }: ComposerProps) {
+  const placeholderId = useId();
+  const armedSuggestion = useRef<{ words: string; at: number } | null>(null);
+  const [confirmSuggestion, setConfirmSuggestion] = useState(false);
+  const clearSuggestion = useCallback(() => {
+    armedSuggestion.current = null;
+    setConfirmSuggestion(false);
+  }, []);
+  useEffect(clearSuggestion, [suggestion, suggestionKey, pending, disabled, clearSuggestion]);
+  useEffect(() => {
+    if (!confirmSuggestion) return;
+    const timeout = setTimeout(clearSuggestion, 1000);
+    return () => clearTimeout(timeout);
+  }, [confirmSuggestion, clearSuggestion]);
   const [value, setValue] = useState<Segment[]>(
     initialValue ? [{ type: "text", text: initialValue }] : [],
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const submitInFlight = useRef(false);
+  const submitsInFlight = useRef(0);
+  const consumedDraft = useRef<string | null>(null);
   const promptAreaRef = useRef<PromptAreaHandle>(null);
   /**
    * The composer's outer element, and the reason the hook's own `containerRef` is left on the
@@ -1073,6 +1099,8 @@ export function Composer({
   );
 
   const isBusy = pending || isSubmitting;
+  const isBusyRef = useRef(isBusy);
+  isBusyRef.current = isBusy;
   const triggers = useMemo(
     () => buildTriggers({ agents, commands }),
     [agents, commands],
@@ -1108,6 +1136,8 @@ export function Composer({
 
   const handleChange = useCallback(
     (next: Segment[]) => {
+      consumedDraft.current = null;
+      clearSuggestion();
       const { segments, actions } = applyCommandChips(
         enforceSingleAgent(next),
         commands,
@@ -1119,13 +1149,13 @@ export function Composer({
         action();
       }
     },
-    [commands],
+    [commands, clearSuggestion],
   );
 
   /**
    * The single submit path for Enter, the send button, and the form.
    *
-   * `submitInFlight` is a ref rather than `isSubmitting` because a second Enter can land before
+   * The guard uses a ref because a second Enter can land before
    * React has re-rendered with the new state, which would send the message twice.
    */
   const submitDraft = useCallback(
@@ -1136,7 +1166,7 @@ export function Composer({
       // `overCap` is asked here as well as at the button, and not only there: Enter reaches this
       // function through prompt-area's own `onSubmit`, which has never looked at `canSend`. A gate
       // drawn on the button alone would refuse the press and accept the keystroke.
-      const submitted = toDraft(segments, staged);
+      let submitted = toDraft(segments, staged);
       if (
         !canSendDraft(submitted) ||
         overCap(submitted) ||
@@ -1146,6 +1176,14 @@ export function Composer({
         return;
       }
 
+      if (!(isBusy && !successiveSubmissions ? onQueue : onSubmit)) return;
+      const preparation = prepareDraft?.(submitted);
+      if (preparation) {
+        const prepared = await preparation;
+        if (!prepared) return;
+        submitted = prepared;
+      }
+
       /*
        * A TURN IS IN FLIGHT, AND THIS IS THE FORK THE WHOLE AFFORDANCE HANGS ON.
        *
@@ -1153,12 +1191,12 @@ export function Composer({
        * their words land. Without, we are back to refusing, which is what every caller that does
        * not queue still gets.
        *
-       * It returns before `submitInFlight` and `isSubmitting` are touched on purpose. Those guard
+       * It returns before the in-flight guards are touched on purpose. Those guard
        * one send from starting twice; a send here is held open for the length of the whole run, so
        * borrowing them for a parked message would let the first turn lock out every correction
        * typed while it worked — the exact thing this exists to allow.
        */
-      if (isBusy) {
+      if (isBusyRef.current && !successiveSubmissions) {
         if (!onQueue) {
           return;
         }
@@ -1182,11 +1220,15 @@ export function Composer({
         return;
       }
 
-      if (submitInFlight.current || !onSubmit) {
+      if (!onSubmit || (!successiveSubmissions && submitsInFlight.current)) {
         return;
       }
 
-      submitInFlight.current = true;
+      const riding = submitted.attachments.map((attachment) => attachment.id);
+      const signature = JSON.stringify([segments, riding]);
+      if (consumedDraft.current === signature) return;
+      consumedDraft.current = signature;
+      submitsInFlight.current++;
       setIsSubmitting(true);
       // Clear optimistically; restore if the send fails before becoming a message.
       setValue([]);
@@ -1199,8 +1241,7 @@ export function Composer({
       // The strip is cleared optimistically too, but by hiding rather than by consuming: these
       // ids leave the composer now, so nothing on screen can send them a second time, and the
       // `finally` below is what decides whether they come back.
-      const riding = submitted.attachments.map((attachment) => attachment.id);
-      setSending(riding);
+      setSending((ids) => [...ids, ...riding]);
       try {
         await onSubmit(submitted);
         // Only once the send has become a message, and only the ones that rode on it —
@@ -1260,9 +1301,10 @@ export function Composer({
         // Handed back to the composer either way: on success they are already gone from the
         // hook's own state, and on failure this is what puts the chips back beside the restored
         // words rather than leaving somebody to re-pick files that are still staged server-side.
-        setSending([]);
-        submitInFlight.current = false;
-        setIsSubmitting(false);
+        setSending((ids) => ids.filter((id) => !riding.includes(id)));
+        submitsInFlight.current--;
+        setIsSubmitting(submitsInFlight.current > 0);
+        if (!submitsInFlight.current) consumedDraft.current = null;
         // Asked for here, performed in the effect below, which runs after the commit that clears
         // `isSubmitting` and so after the render the caret would otherwise be placed against.
         wantsFocus.current = true;
@@ -1275,9 +1317,11 @@ export function Composer({
       isBusy,
       onQueue,
       onSubmit,
+      prepareDraft,
       releaseStagedRows,
       removeAttachment,
       staged,
+      successiveSubmissions,
     ],
   );
 
@@ -1354,7 +1398,7 @@ export function Composer({
   /** Something to send, mid-turn, with a queue to put it in. */
   const parking = canQueue && sendable;
   const canSend =
-    !disabled && !dictation.busy && sendable && (!isBusy || canQueue);
+    !disabled && !dictation.busy && sendable && (!isBusy || canQueue || successiveSubmissions);
   const canSendRecording =
     !disabled &&
     !tooManyStaged &&
@@ -1563,6 +1607,89 @@ export function Composer({
     </p>
   ) : null;
 
+  const showPlaceholderDescription = !disabled && isSegmentsEmpty(value);
+  const showSuggestion = Boolean(suggestion && showPlaceholderDescription && draftEmpty && !isBusy &&
+    !dictation.busy && !voiceCall?.active && onSubmit);
+  const suggestionHint = confirmSuggestion ? "Enter otra vez para enviar" : "Doble Enter para preguntar";
+  const suggestionKeys = {
+    onBlurCapture: clearSuggestion,
+    onKeyDownCapture(event: KeyboardEvent<HTMLFormElement>) {
+      const target = event.target;
+      if (successiveSubmissions && event.repeat && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (!showSuggestion || !suggestion || stagedCount.current || !(target instanceof HTMLElement) ||
+        (!target.isContentEditable && !target.closest("[data-prompt-suggestion]")) ||
+        (target.isContentEditable && target.textContent?.trim()) ||
+        event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.key !== "Enter" ||
+        event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+        clearSuggestion();
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (!target.isContentEditable) promptAreaRef.current?.focus();
+      const last = armedSuggestion.current;
+      const at = performance.now();
+      if (last?.words === suggestion && at - last.at <= 1000) {
+        clearSuggestion();
+        void submitDraft([text(suggestion)]);
+      } else {
+        armedSuggestion.current = { words: suggestion, at };
+        setConfirmSuggestion(true);
+      }
+    },
+  };
+
+  const promptInput = (
+    <div className={cn("grid min-w-0", compact && "flex-1 self-center")}>
+      {showPlaceholderDescription && (
+        <span className="sr-only" id={placeholderId}>
+          {showSuggestion ? suggestion + " · " + suggestionHint : placeholder}
+        </span>
+      )}
+      <PromptArea
+        aria-describedby={showPlaceholderDescription ? placeholderId : undefined}
+        aria-label="Mensaje"
+        autoGrow={compact ? undefined : true}
+        className={cn(
+          "col-start-1 row-start-1 min-w-0 self-start border-0 bg-transparent p-0 shadow-none",
+          compact
+            ? "duet-composer-editor py-[6.5px] text-[1.0625rem] text-duet-ink leading-[1.4375rem] tracking-[-0.011em] caret-duet-accent"
+            : "w-full text-sm",
+          editorClassName,
+        )}
+        disabled={disabled}
+        minHeight={compact ? COMPACT_MIN_HEIGHT_PX : undefined}
+        maxHeight={compact ? COMPACT_MAX_HEIGHT_PX : MAX_HEIGHT_PX}
+        onChange={handleChange}
+        onImagePaste={canAttach ? stagePastedImage : undefined}
+        onSubmit={submitDraft}
+        placeholder={showSuggestion ? "" : placeholder}
+        ref={promptAreaRef}
+        triggers={triggers}
+        value={value}
+      />
+      {showSuggestion && (
+        <button
+          type="button"
+          data-prompt-suggestion
+          aria-description={suggestionHint}
+          className={cn(
+            "relative col-start-1 row-start-1 min-w-0 cursor-text rounded-md px-1 py-1 text-start text-[15px] leading-5 focus-visible:outline-2 focus-visible:outline-duet-accent",
+            confirmSuggestion ? "bg-duet-reply text-white dark:bg-transparent" : "text-duet-ink-2",
+          )}
+          onClick={() => promptAreaRef.current?.focus()}
+        >
+          <span data-slot="suggested-question" className="block break-words">{suggestion}</span>
+        </button>
+      )}
+    </div>
+  );
+
   if (compact) {
     return (
       <>
@@ -1611,6 +1738,7 @@ export function Composer({
               "duet-face flex min-h-[54px] flex-col rounded-[var(--duet-radius-field)] bg-duet-card p-2 shadow-duet-float focus-within:ring-1 focus-within:ring-duet-accent",
               className,
             )}
+            {...suggestionKeys}
             onSubmit={handleFormSubmit}
           >
             <DictationSurface
@@ -1659,23 +1787,7 @@ export function Composer({
                     <DuetIcon name="plus" size={22} />
                   </Button>
                 )}
-                <PromptArea
-                  aria-label="Mensaje"
-                  className={cn(
-                    "duet-composer-editor min-w-0 flex-1 self-center border-0 bg-transparent p-0 py-[6.5px] text-[1.0625rem] text-duet-ink leading-[1.4375rem] tracking-[-0.011em] caret-duet-accent shadow-none",
-                    editorClassName,
-                  )}
-                  disabled={disabled}
-                  maxHeight={COMPACT_MAX_HEIGHT_PX}
-                  minHeight={COMPACT_MIN_HEIGHT_PX}
-                  onChange={handleChange}
-                  onImagePaste={canAttach ? stagePastedImage : undefined}
-                  onSubmit={submitDraft}
-                  placeholder={placeholder}
-                  ref={promptAreaRef}
-                  triggers={triggers}
-                  value={value}
-                />
+                {promptInput}
                 {voiceAction ? null : (
                   <DictationButton
                     dictation={dictation}
@@ -1712,6 +1824,7 @@ export function Composer({
       <form
         aria-busy={isBusy}
         className="overflow-hidden rounded-2xl border border-border bg-card"
+        {...suggestionKeys}
         onSubmit={handleFormSubmit}
       >
         <DictationSurface
@@ -1727,23 +1840,7 @@ export function Composer({
               images={images}
               onRemove={discardAttachment}
             />
-            <PromptArea
-              aria-label="Mensaje"
-              autoGrow
-              className={cn(
-                "w-full border-0 bg-transparent p-0 text-sm shadow-none",
-                editorClassName,
-              )}
-              disabled={disabled}
-              maxHeight={MAX_HEIGHT_PX}
-              onChange={handleChange}
-              onImagePaste={canAttach ? stagePastedImage : undefined}
-              onSubmit={submitDraft}
-              placeholder={placeholder}
-              ref={promptAreaRef}
-              triggers={triggers}
-              value={value}
-            />
+            {promptInput}
           </div>
 
           <div className="flex items-center justify-between">

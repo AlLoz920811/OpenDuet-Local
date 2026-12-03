@@ -20,6 +20,42 @@ Inspect the storyboard, actual source files, target browsers and available FFmpe
 5. Decode the entire output with error reporting. Verify codec, actual FPS, dimensions, duration/frame count and MP4 startup metadata with FFprobe/FFmpeg. Inspect boundary frames and representative motion. Similarity metrics support compression checks but do not certify visual correctness.
 6. Update the delivery manifest only after checks pass. Store immutable/hash-named assets where the project uses caching. A failed derivative must not replace the last approved reference.
 
+## Influencer reel montage
+
+Keep dated assets and the production manifest under `Influencer/Reels/fuentes/<date>/`. The Animador quotes one Eleven v4 narration with `params.get_cost=true` and one preset voice. Use only the saved `params.ref` for the paid action through the normal approval card. This binds the script, voice and exact amount to the saved quote. Retain the accepted job ID and follow its status instead of submitting the narration again.
+
+When a job is completed, save the returned status as JSON in the dated folder. It must identify the exact accepted `job_id`, `status` and `result_url` for one completed job, or include them in the provider's `jobs` array. Recover the authorized result in the workspace through the normal governed terminal:
+
+```sh
+python3 /app/src/reel-fetch-media.py --project /workspace/Influencer --date <date> --job-id <accepted-job-id> --receipt Reels/fuentes/<date>/estado-voz.json
+```
+
+For a completed clip use its own accepted job ID, status receipt and `--take 1` through `--take 7` to store it in that date's `video` folder. This command only fetches a completed result from the verified media origin. It verifies the media, keeps a digest and reuses a matching local file. Never transcribe an expired experiment or another day's output as a substitute for the ordered reel.
+
+The approved plan has seven ordered `shots` with an integer `take`, the spoken `text` and the project-relative `reference` path. Prepare the local audio from that saved original:
+
+```sh
+/opt/openduet-reels-v1/bin/python /app/src/reel-prepare-audio.py --project /workspace/Influencer --plan Reels/fuentes/<date>/plan.json --original Reels/fuentes/<date>/voz-original.mp3 --target Reels/fuentes/<date>/audio-preparado
+```
+
+This transcribes locally, matches the words against the plan, finds cuts around the actual pauses, and writes a 60-second master and the seven WAVs as a group. If interrupted after producing the group, run the same command. It checks the saved source and artifact hashes and returns the existing receipt. If alignment fails, preserve the original audio and review the transcript before considering another generation. Use the durations from `audio-preparado/audio-receipt.json` for the seven clip quotes. These durations and previously observed provider rates are not an accepted charge.
+
+For the montage, require the continuous master and seven locally saved, lip-synced video takes. Copy the verified `master`, `shots` and frame ranges from the audio receipt into the dated production manifest, then attach each saved video path and provider job ID. The manifest uses project-relative `master` and `audio` paths, integer `start_frame` and `end_frame`, and optional project-relative `video` (default `video/toma-01-original.mp4` next to the manifest, numbered by take). Use the verified ranges that cover exactly 1800 frames at 30 fps.
+
+The managed computer can run the verified montage with FFmpeg and Python:
+
+```sh
+python3 /app/src/reel-montage.py --project /workspace/Influencer --manifest Reels/fuentes/<date>/produccion.json --output Reels/<date>-noticias-ia-reel.mp4
+```
+
+Use the actual requested date and this project's applicable instructions before running the command. It checks source-audio correspondence and the finished MP4, then records source and output hashes, duration and elapsed time in a receipt beside the output. After an interruption, run the same command to recover the verified delivery. An existing MP4 with different inputs or missing evidence is never overwritten. Review the opening and representative frames for visual sync and framing before claiming a visual check. When verified, provide a Markdown link to `/api/computers/openduet/files/video?path=Influencer%2FReels%2F<date>-noticias-ia-reel.mp4` so the person can play the workspace file in chat. A media quote, seven pending jobs or an older dated reel never qualifies as delivery.
+
+## Quoting Kling Avatars 2.0 Pro in Lipsync Studio
+
+Use this procedure as Animador when the person asks for that exact model in the studio. Open https://higgsfield.ai/lipsync-studio in OpenDuet's browser. Use a fresh text snapshot before interacting; keep snapshots compact and use visible controls. If the studio shows Get started or Sign in, ask the person to sign in in this browser and return control.
+
+For an existing reel, take the frame and exact audio cut for each shot from the dated, approved manifest. Choose Kling Avatars 2.0 and Pro in the studio. In the speech dialog's Upload tab, reuse a uniquely identified matching cut already in the same account. Use authorized workspace files if the browser offers a supported file chooser; if an exact asset cannot be selected, report which one and stop. Never substitute another cut or open the audio-generation action. After the exact sources are selected and the price is displayed, record the shot, selected file names, model, quality and credits. Read the price without clicking Generate. Report all verified prices and their sum, and wait for separate approval before the first submission. A saved price from an earlier run is only a reference.
+
 ## Contract and result
 
 Write a JSON manifest with `version`, `profile`, and `clips`. Each clip records stable `id`, `source`, `sourceHash`, `forward`, optional `reverse`, `fps`, `durationSeconds`, `width`, `height`, `fromReference`, `toReference`, and observed `checks`. Link any actual provider job ID when a source came from generation; inspect its state before resubmitting an uncertain job. No generation is required for an encoding task.

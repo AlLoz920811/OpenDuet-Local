@@ -164,6 +164,18 @@ function storeFixture() {
   return store;
 }
 
+test("changing the assigned agent asks once even with optional approvals disabled", async () => {
+  const store = storeFixture();
+  await store.setEnabled("owner", false);
+  const service = serviceModule.createApprovalService(store);
+  const action = { ...candidate, toolRef: "bot/reassign_visual_inspection", effect: "delegate" };
+  await expect(service.gate(action)).rejects.toBeInstanceOf(HeadlessToolSuspension);
+  await expect(service.gate(action)).rejects.toBeInstanceOf(HeadlessToolSuspension);
+  const rows = await store.list("owner");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.status).toBe("pending");
+});
+
 test("a specialist cannot queue an approval against its coordinator's tool call", async () => {
   const store = storeFixture();
   const service = serviceModule.createApprovalService(store);

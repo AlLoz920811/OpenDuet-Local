@@ -3,12 +3,15 @@ import { HeadlessToolSuspension } from "@openbot/toolkit/headless-tools";
 import type { Database } from "../src/db/client";
 import {
   agentModels,
+  gemini4Enabled,
   type Checkpoint,
   planSchema,
   type Task,
   WorkflowWaiting,
 } from "../src/openduet/multiagent/contracts";
+import { openDuetModels } from "../src/openduet/model-selection";
 import { createWorkflowEngine } from "../src/openduet/multiagent/engine";
+import { createOrchestrationCall } from "../src/openduet/multiagent/orchestration-call";
 import {
   assignedMotionSkills,
   createMotionSkillTools,
@@ -57,13 +60,13 @@ const response = (value: unknown) => ({
   ],
 });
 
-test("Motion plan admits all eleven profiles but rejects oversized, cyclic and unknown-role plans", () => {
+test("Motion Creative plan admits all twelve profiles but rejects oversized, cyclic and unknown-role plans", () => {
   const tasks = motionRoles.map((role, index) =>
     task(role, index ? [motionRoles[index - 1]!] : []),
   );
   expect(
     planSchema.parse({ objective: "Motion website", tasks }).tasks,
-  ).toHaveLength(11);
+  ).toHaveLength(12);
   expect(
     planSchema.safeParse({
       objective: "x",
@@ -89,18 +92,27 @@ test("Motion plan admits all eleven profiles but rejects oversized, cyclic and u
   expect(motionDelegationGuidance).toContain("Director never spawns workers");
 });
 
-test("each Motion profile keeps its agreed model and reasoning level", () => {
-  const expected = {
-    director: ["gpt-6.1-sol", "high"],
-    guionista: ["gpt-6.1-sol", "high"],
-    modelador: ["gpt-6.1-sol", "high"],
+test("each Motion Creative profile keeps its agreed model and reasoning level", () => {
+  const expected = gemini4Enabled ? {
+    director: ["gemini-4-argon", "high"], guionista: ["gemini-4-argon", "medium"],
+    modelador: ["gemini-4-neon", "high"], artista: ["gemini-4-neon", "medium"],
+    tecnico_render: ["gemini-4-hydrogen", "medium"],
+    animador: ["gemini-4-neon", "medium"], disenador: ["gemini-4-neon", "medium"],
+    optimizador: ["gemini-4-neon", "medium"], publicador: ["gemini-4-hydrogen", "medium"],
+    programador: ["gemini-4-neon", "high"], auditor: ["gemini-4-carbon", "high"],
+    auxiliar: ["gemini-4-hydrogen", "low"],
+  } : {
+    director: [openDuetModels.sol, "high"],
+    guionista: [openDuetModels.sol, "high"],
+    modelador: [openDuetModels.sol, "high"],
     artista: ["gpt-6.1-terra", "high"],
+    tecnico_render: ["gpt-6-luna", "medium"],
     animador: ["gpt-6.1-terra", "high"],
     disenador: ["gpt-6.1-terra", "high"],
-    optimizador: ["gpt-6.1-sol", "medium"],
-    publicador: ["gpt-6.1-sol", "medium"],
-    programador: ["gpt-6.1-sol", "xhigh"],
-    auditor: ["gpt-6-astra", "high"],
+    optimizador: [openDuetModels.sol, "medium"],
+    publicador: [openDuetModels.sol, "medium"],
+    programador: [openDuetModels.sol, "xhigh"],
+    auditor: [openDuetModels.astra, "high"],
     auxiliar: ["gpt-6-luna", "medium"],
   };
   for (const role of motionRoles)
@@ -109,7 +121,7 @@ test("each Motion profile keeps its agreed model and reasoning level", () => {
     );
 });
 
-test("Motion permissions reject cross-profile tools, unregistered connectors and recursive delegation", () => {
+test("Motion Creative permissions reject cross-profile tools, unregistered connectors and recursive delegation", () => {
   for (const role of motionRoles) {
     expect(roleAllowsTool(role, "run_multi_agent_workflow")).toBe(false);
     expect(roleAllowsTool(role, "send_email", true, "gmail/send_email")).toBe(
@@ -228,7 +240,7 @@ test("Publicador diagnostics include only its gated Azure tools and granted reso
       key: "synthetic-not-a-real-key",
       project: "synthetic-project",
       toolsFor: async () => [],
-      motionSkillsFor: async () => [
+      specialistSkillsFor: async () => [
         skill("codex-azure-resource-lookup"),
         skill("codex-azure-cost"),
       ],
@@ -280,7 +292,7 @@ test("Publicador diagnostics include only its gated Azure tools and granted reso
   }
 });
 
-test("engine really dispatches eleven role-specific runners, accepted dependencies and independent evaluations", async () => {
+test("engine really dispatches twelve role-specific runners, accepted dependencies and independent evaluations", async () => {
   const tasks = motionRoles.map((role, index) =>
     task(role, index ? [motionRoles[index - 1]!] : []),
   );
@@ -375,7 +387,79 @@ test("engine really dispatches eleven role-specific runners, accepted dependenci
   expect(run.tasks.every((current) => current.verdict?.accepted)).toBe(true);
 });
 
-test("Motion mutation suspension preserves the pending action instead of pretending success", async () => {
+test("creative inference fails over with the original media receipt and keeps the backup for the next specialist", async () => {
+  let run = newWorkflow(scope, "motion-failover", planSchema.parse({
+    objective: "Synthetic image and design handoff",
+    tasks: [
+      { ...task("artista"), requiredTools: ["mcp__higgsfield__generate_image"] },
+      task("disenador", ["artista"]),
+    ],
+  }));
+  const store: WorkflowStore = {
+    create: async () => structuredClone(run),
+    get: async () => structuredClone(run),
+    update: async (_scope, _id, change) => {
+      change(run);
+      return structuredClone(run);
+    },
+    acquire: async () => true,
+    release: async () => {},
+    renew: async () => true,
+    acquireComputer: async () => true,
+    releaseComputer: async () => {},
+  };
+  const models: string[] = [];
+  const jobId = crypto.randomUUID();
+  let submissions = 0;
+  const call = createOrchestrationCall(async (model, _effort, body) => {
+    models.push(model);
+    if (JSON.stringify(body.input).includes(jobId))
+      throw Object.assign(new Error("Billing disabled"), { statusCode: 402 });
+    return { status: "completed", output: [{
+      type: "function_call",
+      provider: "google",
+      call_id: "submitted-image",
+      name: "mcp__higgsfield__generate_image",
+      arguments: JSON.stringify({ params: { model: "synthetic", prompt: "Blue robot" } }),
+    }] };
+  }, async (model, _effort, body) => {
+    models.push(model);
+    const input = JSON.stringify(body.input);
+    expect(input).toContain(jobId);
+    if (input.includes("Historical tool result"))
+      expect(input).toContain("do not repeat completed actions");
+    return response({ text: jobId, evidence: [jobId], artifacts: [] });
+  }, undefined);
+  const runner = createAgentRunner({
+    ...scope,
+    research: async () => ({ text: "unused" }),
+    call,
+    tools: async current => current.role === "artista" ? [{
+      definition: {
+        name: "mcp__higgsfield__generate_image",
+        description: "Synthetic media submission",
+        parameters: { type: "object" },
+      },
+      execute: async () => {
+        submissions++;
+        return JSON.stringify({ job_id: jobId, status: "queued" });
+      },
+    }] : [],
+  });
+  const result = await createWorkflowEngine(store).execute(scope, run.id, runner,
+    async () => ({ accepted: true, feedback: "Verified synthetic receipt" }));
+  expect(result.status).toBe("completed");
+  expect(run.motionModelTier).toBe(1);
+  expect(submissions).toBe(1);
+  expect(models).toEqual([
+    agentModels.artista.model, agentModels.artista.model, "gpt-6.2-sol", "gpt-6.2-sol",
+  ]);
+  expect(result.tasks.map(current => current.checkpoint?.executedModel))
+    .toEqual(["gpt-6.2-sol", "gpt-6.2-sol"]);
+  expect(result.tasks[0]?.checkpoint?.calls[0]?.result).toContain(jobId);
+});
+
+test("Motion Creative mutation suspension preserves the pending action instead of pretending success", async () => {
   let saved: Checkpoint | undefined;
   const runner = createAgentRunner({
     ...scope,

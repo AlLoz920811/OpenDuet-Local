@@ -1,7 +1,10 @@
 import { BLENDER_READ_TOOLS, BLENDER_WRITE_TOOLS } from "./blender-local";
+import { waveMcpReads, waveMcpWrites, waveApiReads, waveApiWrites } from "./wavespeed";
+import { elevenCliReads, elevenCliWrites } from "./elevenlabs-cli";
 import { EXCEL_READ_TOOLS, EXCEL_WRITE_TOOLS } from "./excel-live";
 import { OFFICE_READ_TOOLS, OFFICE_WRITE_TOOLS } from "./google-office-rest";
 import { WINDOWS_READ_TOOLS, WINDOWS_WRITE_TOOLS } from "./windows-desktop";
+import { higgsfieldCreativeReads, higgsfieldCreativeWrites } from "./higgsfield-creative";
 /**
  * The catalogue of MCP servers this deployment will talk to, and the rule that decides admissibility.
  *
@@ -43,6 +46,8 @@ import { GCP_READ_TOOLS, GCP_WRITE_TOOLS } from "./google-cloud-cli";
 import { EARTH_TOOLS } from "./google-earth-engine-rest";
 import { GOOGLE_ROUTES_TOOL } from "./google-routes-rest";
 import { outlookReadTools } from "./outlook-rest";
+import { oneDriveReadTools } from "./onedrive-rest";
+import { CALENDAR_CREATE_MEET } from "./google-calendar-write";
 // Type-only, so naming the transport here creates no import cycle with the registry that resolves it.
 import type { CuratedTransportKind } from "./transport";
 
@@ -380,7 +385,7 @@ const REVIEWED: readonly CatalogueEntry[] = Object.freeze([
     title: "Google Routes",
     vendor: "Google",
     summary:
-      "Rutas de automóvil con tráfico en vivo, distancia y tiempo estimado de llegada.",
+      "Rutas de automóvil con tráfico en vivo, con Azure Maps y Amazon Location Service como respaldos configurables.",
     host: "https://routes.googleapis.com",
     path: "/directions/v2:computeRoutes",
     transport: "google-routes-rest",
@@ -508,6 +513,7 @@ const REVIEWED: readonly CatalogueEntry[] = Object.freeze([
       "gmail_send_reply",
       "calendar_create_event",
       "calendar_update_event",
+      CALENDAR_CREATE_MEET,
     ]),
     docsUrl: "https://developers.google.com/workspace/gmail/api/guides",
   },
@@ -550,6 +556,22 @@ const REVIEWED: readonly CatalogueEntry[] = Object.freeze([
       "https://learn.microsoft.com/graph/api/resources/teams-api-overview",
   },
   {
+    key: "microsoft-onedrive",
+    title: "Microsoft OneDrive",
+    vendor: "Microsoft",
+    summary: "Busca y consulta archivos y carpetas de tu OneDrive personal o de trabajo.",
+    host: "https://graph.microsoft.com",
+    path: "/",
+    transport: "onedrive-rest",
+    auth: {
+      ...outlookAuth("common"),
+      scopes: ["https://graph.microsoft.com/Files.Read", "offline_access"],
+    },
+    readTools: oneDriveReadTools,
+    writeTools: [],
+    docsUrl: "https://learn.microsoft.com/graph/api/driveitem-search",
+  },
+  {
     key: "microsoft-outlook",
     title: "Outlook",
     vendor: "Microsoft",
@@ -578,6 +600,32 @@ const REVIEWED: readonly CatalogueEntry[] = Object.freeze([
     readTools: outlookReadTools,
     writeTools: [],
     docsUrl: "https://learn.microsoft.com/graph/api/user-list-messages",
+  },
+  {
+    key: "wavespeed",
+    title: "WaveSpeedAI",
+    vendor: "WaveSpeedAI",
+    summary: "Catálogo, cotización y generación multimedia mediante MCP y API.",
+    host: "https://api.wavespeed.ai",
+    path: "/mcp",
+    transport: "wavespeed",
+    auth: { kind: "deployment-bearer" },
+    readTools: [...waveMcpReads, ...waveApiReads],
+    writeTools: [...waveMcpWrites, ...waveApiWrites],
+    docsUrl: "https://wavespeed.ai/docs/mcp",
+  },
+  {
+    key: "elevenlabs-cli",
+    title: "ElevenLabs · Voz",
+    vendor: "ElevenLabs",
+    summary: "Voces y locución Eleven v4 con la sesión local autorizada.",
+    host: "https://api.elevenlabs.io",
+    path: "/",
+    transport: "elevenlabs-cli",
+    auth: { kind: "deployment-bearer" },
+    readTools: elevenCliReads,
+    writeTools: elevenCliWrites,
+    docsUrl: "https://elevenlabs.io/docs/api-reference/text-to-dialogue/convert/",
   },
   {
     key: "elevenlabs",
@@ -634,10 +682,67 @@ const REVIEWED: readonly CatalogueEntry[] = Object.freeze([
       "job_status",
       "job_display",
       "show_generation_by_ids",
+      ...higgsfieldCreativeReads,
     ],
-    writeTools: ["generate_image", "generate_video", "media_import_url"],
+    writeTools: ["generate_image", "generate_video", "media_import_url", "media_upload", "media_confirm", ...higgsfieldCreativeWrites],
     docsUrl:
       "https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent",
+  },
+  {
+    key: "fal",
+    title: "fal",
+    vendor: "fal",
+    summary: "Consulta la tarifa de Kling Avatar v2 Pro con tu cuenta de fal.",
+    host: "https://mcp.fal.ai",
+    path: "/mcp-relay",
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://authkit.fal.ai/oauth2/authorize",
+      tokenUrl: "https://authkit.fal.ai/oauth2/token",
+      revokeUrl: "https://authkit.fal.ai/oauth2/revoke",
+      clientRegistration: "dynamic",
+      registrationUrl: "https://authkit.fal.ai/oauth2/register",
+      resource: "https://mcp.fal.ai/mcp-relay",
+      scopes: ["openid", "email", "offline_access"],
+    },
+    readTools: ["get_pricing"],
+    writeTools: ["run_model", "submit_job", "submit_jobs", "upload_file"],
+    docsUrl: "https://fal.ai/docs/documentation/setting-up/mcp/chat-agents",
+  },
+  {
+    key: "apollo",
+    title: "Apollo.io",
+    vendor: "Apollo.io",
+    summary: "Busca empresas y consulta tu cuenta de Apollo.io para prospección B2B.",
+    host: "https://mcp.apollo.io",
+    path: "/mcp",
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://mcp.apollo.io/mcp/oauth_metadata/redirect_to_authorize",
+      tokenUrl: "https://mcp.apollo.io/api/v1/oauth/token",
+      revokeUrl: "https://mcp.apollo.io/api/v1/oauth/revoke",
+      clientRegistration: "dynamic",
+      registrationUrl: "https://mcp.apollo.io/api/v1/oauth/applications/register_oauth_client",
+      resource: "https://mcp.apollo.io/mcp",
+      scopes: [
+        "mcp_scope",
+        "app_scopes",
+        "read_user_profile",
+        "organizations_search",
+        "credit_usage_stats_read",
+        "credit_usage_history_read",
+      ],
+    },
+    // Company lookup is free. Apollo's separate company search can charge credits.
+    readTools: [
+      "apollo_organizations_lookup",
+      "apollo_users_api_profile",
+      "apollo_usage_stats_credit_usage_stats",
+      "apollo_credit_usage_summary",
+      "apollo_credit_usage_entries",
+    ],
+    writeTools: [],
+    docsUrl: "https://docs.apollo.io/docs/apollo-mcp",
   },
   {
     key: "notion",
@@ -729,7 +834,7 @@ const REVIEWED: readonly CatalogueEntry[] = Object.freeze([
     title: "Windows · Computer Use",
     vendor: "OpenDuet / CursorTouch",
     summary:
-      "Control nativo local mediante Windows MCP instalado por el propietario. Alcance inicial: Calculadora, Bloc de notas y Paint.",
+      "Abre, observa y controla ventanas locales de Calculadora, Bloc de notas, Paint, Word, Excel, Chrome y VS Code.",
     host: "builtin://windows-desktop",
     path: "/",
     transport: "windows-desktop",

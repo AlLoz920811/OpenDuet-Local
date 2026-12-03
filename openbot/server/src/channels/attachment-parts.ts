@@ -479,6 +479,13 @@ async function resolvePart(
     };
   }
 
+  if (kind === "media") {
+    return {
+      type: "text",
+      text: "Archivo multimedia adjunto «" + attachment.name + "» (" + attachment.mimeType +
+        ", attachmentId " + id + "). Usa las herramientas privadas del agente creativo para acceder al archivo.",
+    };
+  }
   if (kind !== "image") return unreadableNote(part, id, attachment.mimeType);
 
   /*

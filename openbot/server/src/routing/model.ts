@@ -1,3 +1,6 @@
+import { configuredModelAllowed } from "../admin/controls";
+import { agentModelRef, gemini4DirectChat } from "../openduet/multiagent/contracts";
+import { createOrchestrationChatModel } from "../openduet/orchestration-models";
 import type { RuntimeModel } from "../copilot";
 import { budgetedModelFetch } from "@openbot/shared/model-fetch";
 import { modelEndpoint } from "@openbot/shared/model-budget";
@@ -14,7 +17,20 @@ export function createModelCompleter(deps: {
   model: RuntimeModel;
   resolveApiKey: () => Promise<string | null>;
 }): (prompt: string, signal?: AbortSignal) => Promise<string> {
+  const vertex = deps.model.vertex && createOrchestrationChatModel({
+    ...deps.model.vertex, ...gemini4DirectChat,
+  }, deps.model.orchestrationBackups, "direct");
   return async (prompt: string, signal?: AbortSignal) => {
+    if (vertex) {
+      if (!configuredModelAllowed(agentModelRef(gemini4DirectChat.model)))
+        throw new Error("The configured routing model is unavailable.");
+      const response = await vertex.doGenerate({
+        prompt: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+        maxOutputTokens: 768,
+        abortSignal: signal,
+      });
+      return response.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+    }
     signal?.throwIfAborted();
     const key = await deps.resolveApiKey();
     signal?.throwIfAborted();

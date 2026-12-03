@@ -8,6 +8,7 @@ import {
   PageShell,
 } from "@/components/layout/page-shell";
 import { GithubSources } from "@/components/settings/github-sources";
+import { GithubRepositoryWidget } from "@/components/connections/github-repository-widget";
 import {
   type LinkableProvider,
   LinkedAccountSection,
@@ -90,6 +91,7 @@ export function IdentityConnectionPage({
       <LinkedAccountSection provider={provider} />
       {provider === "github" ? (
         <>
+          <GithubRepositoryWidget />
           <GithubSources />
           <GithubTools />
         </>

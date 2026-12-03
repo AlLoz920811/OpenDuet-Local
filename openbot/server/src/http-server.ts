@@ -139,7 +139,7 @@ export function startHttpServer(deps: {
         // so signing in is not enough: without this, anybody signed in watches anybody's Bot work. And
         // seeing a Team Bot is not enough either: its screen is its owner's signed-in browser.
         if (
-          !(await computerAccessCheck(agentProfileStore)(
+          !(await computerAccessCheck(agentProfileStore, !config.singleUser)(
             { id: actor.id, role: actor.role },
             streamBotId,
           ))

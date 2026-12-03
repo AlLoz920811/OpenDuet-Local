@@ -1,8 +1,9 @@
+import {decisionLanguage} from "@/lib/plugins/chat-activity";
 import { useState } from "react";
 import { z } from "zod";
-import { Button } from "@/components/ui/button";
+import { DecisionPrompt, PillButton } from "@/components/duet/decision-prompt";
 import type { GalleryComponent } from "@/lib/copilot/gallery-registry";
-import { Badge, GalleryFrame } from "./frame";
+
 
 /**
  * Human-in-the-loop gallery components. `respond` resolves the suspended Bot run, and completed
@@ -44,91 +45,36 @@ type ApprovalArgs = z.infer<typeof ApprovalCardProps>;
 
 export function ApprovalCard(props: Waiting<ApprovalArgs> & { name?: string }) {
   const { args, status, respond } = props;
-  const [note, setNote] = useState("");
-  const [sending, setSending] = useState<"approved" | "declined" | null>(null);
-
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
   const answer = async (decision: "approved" | "declined") => {
-    if (!respond) return;
-    setSending(decision);
-    // Include the note in the same tool result that resumes the Bot.
-    await respond({ decision, note: note.trim() || undefined });
+    if (!respond || sending) return;
+    setSending(true);
+    setError("");
+    try { await respond({ decision }); }
+    catch {
+      setSending(false);
+      setError("No se pudo guardar tu decisión. Inténtalo de nuevo.");
+    }
   };
 
-  if (status === "inProgress") {
-    return (
-      <GalleryFrame title={args.title ?? "Esperando a la asistente…"}>
-        <p className="text-sm text-muted-foreground">
-          Preparando la solicitud…
-        </p>
-      </GalleryFrame>
-    );
-  }
-
-  const decided =
-    status === "complete" ? readDecision(props.result) : undefined;
-
+  if (status === "inProgress") return <p role="status">Preparando la solicitud…</p>;
+  const detail = args.details?.map(d => d.label + ": " + d.value).join(", ");
+  const title = args.title.trim().replace(/^[¿\s]+|[?.!\s]+$/g, "");
+  const summary = args.summary.trim().replace(/[.?!]+$/, "");
+  const context = [summary && summary !== title ? summary : "", detail].filter(Boolean).join(". ");
+  const question = (args.title.trim().startsWith("¿") ? "¿" + title : "¿Apruebas «" + title + "»") +
+    (context ? " (" + context + ")" : "") + "?";
+  const decided = status === "complete" && readDecision(props.result);
   return (
-    <GalleryFrame
-      action={
-        decided ? (
-          <Badge tone={decided === "approved" ? "positive" : "negative"}>
-            {decided === "approved" ? "Aprobado" : "Rechazado"}
-          </Badge>
-        ) : (
-          <Badge tone="caution">Esperándote.</Badge>
-        )
-      }
-      title={args.title}
-    >
-      <p className="text-sm">{args.summary}</p>
-
-      {args.details?.length ? (
-        <dl className="mt-3 grid grid-cols-[minmax(0,9rem)_1fr] gap-x-4 gap-y-1.5 text-sm">
-          {args.details.map((detail) => (
-            <div className="contents" key={detail.label}>
-              <dt className="truncate text-muted-foreground">{detail.label}</dt>
-              <dd className="min-w-0 break-words">{detail.value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-
-      {decided ? null : (
-        <div className="mt-4 space-y-2">
-          <input
-            aria-label="Una razón, si quieres dar uno"
-            className="w-full rounded-md border border-border bg-transparent px-3 py-1.5 text-sm"
-            disabled={Boolean(sending)}
-            onChange={(event) => setNote(event.target.value)}
-            placeholder="Una razón, si quieres dar uno"
-            value={note}
-          />
-          <div className="flex gap-2">
-            <Button
-              disabled={Boolean(sending)}
-              onClick={() => void answer("approved")}
-              size="sm"
-            >
-              {sending === "approved"
-                ? "Enviando…"
-                : (args.approveLabel ?? "Aprobar")}
-            </Button>
-            <Button
-              disabled={Boolean(sending)}
-              onClick={() => void answer("declined")}
-              size="sm"
-              variant="outline"
-            >
-              {sending === "declined"
-                ? "Enviando…"
-                : (args.rejectLabel ?? "Declin")}
-            </Button>
-          </div>
-        </div>
-      )}
-    </GalleryFrame>
+    <DecisionPrompt question={question} error={error}
+      status={status === "complete" ? decided === "approved" ? "Aprobado" : decided === "declined" ? "Rechazado" : "Solicitud cerrada" : null}>
+      <PillButton disabled={sending} onClick={() => void answer("declined")}>{decisionLanguage(args.rejectLabel || "Rechazar")}</PillButton>
+      <PillButton disabled={sending} onClick={() => void answer("approved")} primary>{decisionLanguage(args.approveLabel || "Aprobar")}</PillButton>
+    </DecisionPrompt>
   );
 }
+
 
 export const ChoiceCardProps = z.object({
   title: z.string().describe("The question being asked"),
@@ -153,63 +99,31 @@ type ChoiceArgs = z.infer<typeof ChoiceCardProps>;
 
 export function ChoiceCard(props: Waiting<ChoiceArgs>) {
   const { args, status, respond } = props;
-  const [sending, setSending] = useState<string | null>(null);
-
-  if (status === "inProgress") {
-    return (
-      <GalleryFrame title={args.title ?? "Esperando a la asistente…"}>
-        <p className="text-sm text-muted-foreground">Preparando la pregunta…</p>
-      </GalleryFrame>
-    );
-  }
-
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  if (status === "inProgress") return <p role="status">Preparando la pregunta…</p>;
   const chosen = status === "complete" ? readChoice(props.result) : undefined;
-
+  const title = args.title.trim().replace(/^[¿\s]+|[?.!\s]+$/g, "");
+  const question = "¿" + title + (args.summary?.trim() ? " (" + args.summary.trim().replace(/[.!?]+$/, "") + ")" : "") + "?";
   return (
-    <GalleryFrame
-      action={
-        chosen ? (
-          <Badge tone="positive">Respuestas</Badge>
-        ) : (
-          <Badge tone="caution">Esperándote.</Badge>
-        )
-      }
-      caption={args.summary}
-      title={args.title}
-    >
-      <ul className="space-y-2">
-        {(args.options ?? []).map((option) => {
-          const picked = chosen === option.id;
-          return (
-            <li key={option.id}>
-              <button
-                className={`w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
-                  picked
-                    ? "border-emerald-500/40 bg-emerald-500/10"
-                    : chosen
-                      ? "border-border opacity-50"
-                      : "border-border hover:bg-foreground/5"
-                }`}
-                disabled={Boolean(chosen) || Boolean(sending)}
-                onClick={async () => {
-                  if (!respond) return;
-                  setSending(option.id);
-                  await respond({ choice: option.id, label: option.label });
-                }}
-                type="button"
-              >
-                <span className="font-medium">{option.label}</span>
-                {option.description ? (
-                  <span className="block text-xs text-muted-foreground">
-                    {option.description}
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </GalleryFrame>
+    <DecisionPrompt question={question} error={error}
+      status={status === "complete" ? args.options.find(o => o.id === chosen)?.label ?? "Solicitud cerrada" : null}>
+      {args.options.map(option => (
+        <PillButton key={option.id} disabled={sending}
+          onClick={async () => {
+            if (!respond || sending) return;
+            setSending(true);
+            setError("");
+            try { await respond({ choice: option.id, label: option.label }); }
+            catch {
+              setSending(false);
+              setError("No se pudo guardar tu elección. Inténtalo de nuevo.");
+            }
+          }}>
+          <span>{decisionLanguage(option.label)}{option.description && <span className="type-label mt-1 block font-normal">{decisionLanguage(option.description)}</span>}</span>
+        </PillButton>
+      ))}
+    </DecisionPrompt>
   );
 }
 

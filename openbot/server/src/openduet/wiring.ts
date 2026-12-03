@@ -10,7 +10,7 @@ import { buildMorningBrief, type CallTool, openduetTools } from "./brief";
 import { interactiveCardsTool } from "./interactive-cards";
 import { offerTools } from "./offers";
 import { outlookTableTool } from "./outlook-table";
-import { createPageStore, type PageStore, pageTools } from "./pages";
+import { createPageStore, type PageStore, readPageTool } from "./pages";
 import { replyTools } from "./replies";
 import { currentRunChannelId } from "./run-channel";
 import type { TaskIntake } from "./task-store";
@@ -147,7 +147,7 @@ export function createOpenDuetTools(deps: {
     ownerUserId: string,
     agentId: string,
   ) => Promise<{ id: string; threadId: string }>;
-  /** Where `make_page` saves. The same store answers /api/openduet/pages. */
+  /** The owner's historical pages. */
   pages?: PageStore;
   /**
    * Where `start_task` opens a task and starts it: the proactive engine's `startAsked`, which runs
@@ -224,10 +224,6 @@ export function createOpenDuetTools(deps: {
           throw error;
         }),
     }),
-    ...pageTools({
-      get: (id) => pages.get(actorId, id),
-      save: (input) => pages.save(actorId, botId, input),
-      initiator,
-    }),
+    readPageTool((id) => pages.get(actorId, id), initiator),
   ];
 }

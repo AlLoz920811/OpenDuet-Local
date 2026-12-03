@@ -1,4 +1,8 @@
 import { IconHandStop, IconMessageQuestion } from "@tabler/icons-react";
+import { visualReassignmentRef } from "@openbot/shared/visual-reassignment";
+import { avatarChargeQuestion } from "@openbot/shared/avatar-charge";
+import { terraformApplyRef } from "@openbot/shared/terraform-approval";
+import { ApprovalCard } from "./approval-card";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { PageRows, PageSection } from "@/components/layout/page-shell";
@@ -100,7 +104,13 @@ export function WaitingForYou({ agentId }: { agentId?: string }) {
           {pending.map((request, index) => (
             <Fragment key={request.id}>
               {questions.length + index > 0 ? <Separator /> : null}
-              <Item size="sm">
+              {(Boolean(avatarChargeQuestion(request.action)) || [visualReassignmentRef, terraformApplyRef].includes(request.action.toolRef)) ? (
+                <ApprovalCard
+                  request={request}
+                  busy={decision.isPending}
+                  onDecide={(choice) => decision.mutate({ id: request.id, choice })}
+                />
+              ) : <Item size="sm">
                 <ItemMedia variant="icon">
                   <IconHandStop />
                 </ItemMedia>
@@ -187,7 +197,7 @@ export function WaitingForYou({ agentId }: { agentId?: string }) {
                     </Button>
                   </ItemFooter>
                 )}
-              </Item>
+              </Item>}
             </Fragment>
           ))}
         </PageRows>

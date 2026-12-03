@@ -6,7 +6,7 @@ import { DuetIcon, type DuetIconName } from "./icons";
  * The pieces the film's app is built from (launch-film/film/src/duet/app.tsx), as web components:
  * the white card, the icon tile, the hairline, the outcome pill, the topic label and the typing dots;
  * and the pieces of the visual system every screen shares (parity-spec Part 2): the list row, the
- * status line, the segmented control, and the thread's footer and "Seen".
+ * status line, the segmented control, and the thread's footer.
  */
 
 /**
@@ -465,14 +465,5 @@ export function Segmented<T extends string>({
         );
       })}
     </div>
-  );
-}
-
-/** Under the person's newest message once the Bot has it, until its reply lands. */
-export function Seen() {
-  return (
-    <p className="duet-face type-caption mt-1 text-right text-duet-ink-3">
-      Visto
-    </p>
   );
 }

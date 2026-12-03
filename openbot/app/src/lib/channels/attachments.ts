@@ -6,6 +6,7 @@
  * path to `shared/` is written down once rather than in every composer file that needs it.
  */
 export {
+  ACCEPTED_CREATIVE_MEDIA_MIME,
   ACCEPTED_IMAGE_MIME,
   ACCEPTED_TEXT_MIME,
   type AttachmentKind,

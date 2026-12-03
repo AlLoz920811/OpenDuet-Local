@@ -7,6 +7,7 @@ type Json = Record<string, unknown>;
 const candidates = new Set([
   "computer_list_files",
   "motion_list_skills",
+  "software_list_skills",
   "mcp__higgsfield__models_explore",
 ]);
 const metadata = [
@@ -113,7 +114,7 @@ export function projectDiscoveryResult(
       value.entries = kept;
       changed = true;
     }
-  } else if (call.name === "motion_list_skills") {
+  } else if (call.name === "motion_list_skills" || call.name === "software_list_skills") {
     if (
       typeof value.role !== "string" ||
       !Array.isArray(value.skills) ||

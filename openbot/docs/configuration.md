@@ -644,6 +644,7 @@ is still the record.
 | `OTEL_EXPORTER_OTLP_ENDPOINT`      | Collector base URL; OpenBot appends `/v1/logs`. Setting either endpoint switches export on.           |
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS`  | Headers for the logs endpoint, as `key=value` pairs separated by commas (for a collector's API key).  |
 | `OTEL_EXPORTER_OTLP_HEADERS`       | The same, used when `OTEL_EXPORTER_OTLP_LOGS_HEADERS` is unset.                                        |
+| `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Use `http/protobuf` for Datadog's OTLP logs intake. Falls back to `OTEL_EXPORTER_OTLP_PROTOCOL` and defaults to HTTP JSON. |
 | `OTEL_SERVICE_NAME`                | The `service.name` on every record. Defaults to `openbot`.                                             |
 | `OPENBOT_OTEL_EXPORT`              | `off` turns export off while an endpoint is still set.                                                 |
 
@@ -651,7 +652,7 @@ is still the record.
 
 | Variable                             | Meaning                                                                                   |
 | ------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `AGENT_COMPUTER_URL`                 | Shared computer URL. If absent, computer routes are not mounted.                          |
+| `AGENT_COMPUTER_URL`                 | Shared computer URL for single-user loopback development.                                  |
 | `COMPUTER_TOKEN`                     | Secret every computer request must present. The computer refuses to start without it.     |
 | `COMPUTER_MAX_BROWSERS`              | How many Bots may hold a running browser at once. `8` by default; the least recently used is closed past it. |
 | `COMPUTER_BROWSER_IDLE_MS`           | How long an untouched browser is kept. 30 minutes by default; `0` keeps them resident.    |
@@ -660,7 +661,7 @@ is still the record.
 | `WEB_BOT_AUTH`                       | `on` or `off`. Unset means off. `on` needs an https public URL. See [Web Bot Auth](#web-bot-auth). |
 | `WEB_BOT_AUTH_KEY`                   | The Web Bot Auth signing key, an Ed25519 private JWK. Unset derives one from `KEY_ENCRYPTION_KEY`. Never logged. |
 | `OPENBOT_LOCAL_COMPUTER_DIR`         | Local startup helper's absolute data root. Defaults to the platform's OpenBot user-data directory; contains `profiles/` and `workspace/`. |
-| `COMPUTER_SUPERVISOR_URL`            | Supervisor URL for per-Bot computers. If absent, Bots share `AGENT_COMPUTER_URL`.         |
+| `COMPUTER_SUPERVISOR_URL`            | Supervisor URL for computers with a separate workspace and profile volume per Bot.         |
 | `SUPERVISOR_TOKEN`                   | Bearer token required by the supervisor.                                                  |
 | `AGENT_COMPUTER_ALLOW_PRIVATE_HOSTS` | Local-only private-host browsing when `true`. A deployment running with `NODE_ENV=production` refuses to start while it is set. Cloud metadata addresses are refused either way. |
 | `AGENT_ENDPOINT_ALLOWED_HOSTS`       | Private addresses an agent may be registered at, comma separated; unset (none) by default. Host, optionally with a port. Exact match; no wildcards. Never-allowed addresses cannot be named. |
@@ -673,6 +674,16 @@ computer as a sandboxed pod, selected by `COMPUTER_SANDBOX_NAMESPACE` with `COMP
 and `COMPUTER_SANDBOX_TEMPLATE_FILE` beside it; those are set by the Helm chart, not by Compose, and
 are covered in [charts/openbot/README.md](../charts/openbot/README.md). The similarly named
 `COMPUTER_SANDBOX` above only toggles Chromium's own process sandbox on a Docker computer.
+
+For authenticated access, configure your [identity provider](#authentication), provision one
+owned Bot per person, and use the supervisor or the Kubernetes sandbox provider. The API rejects
+a shared computer configuration in this mode. A person can use the workspace and browser only
+for a Bot they own. Give each hosted deployment a separate database and computer namespace.
+Plan identity and data migration before moving an existing single-user workspace to this mode.
+
+The chat's temporary-file cycle saves a PostgreSQL reservation before dispatch and the receipt
+afterwards. A restart can recover a saved receipt. A reservation with an unknown outcome stops
+the operation for review, so the worker does not submit the same command twice.
 
 Changing `COMPUTER_BROWSER_MODE` affects new supervised computers. A computer that already exists is
 left running until its image changes or its container is recreated. To apply a mode-only change to

@@ -117,7 +117,6 @@ test("a slow earlier checklist response cannot roll back a later saved item", as
     return later.promise;
   });
   client.setQueryData(pageKeys.detail("plan"), page("plan"));
-  client.setQueryData(pageKeys.list, [page("plan")]);
 
   const first = mutate("plan", "a");
   await started.promise;
@@ -136,7 +135,6 @@ test("a slow earlier checklist response cannot roll back a later saved item", as
   expect(client.getQueryData<PageRecord>(pageKeys.detail("plan"))).toEqual(
     secondSaved,
   );
-  expect(client.getQueryState(pageKeys.list)?.isInvalidated).toBe(true);
 });
 
 test("an older checklist response cannot replace a newer completed detail read", async () => {
@@ -165,7 +163,6 @@ test("an older checklist response cannot replace a newer completed detail read",
     },
   );
   client.setQueryData(pageKeys.detail("plan"), page("plan"));
-  client.setQueryData(pageKeys.list, [page("plan")]);
 
   const mutation = mutate("plan", "a");
   await saving.promise;
@@ -182,7 +179,6 @@ test("an older checklist response cannot replace a newer completed detail read",
   expect(client.getQueryData<PageRecord>(pageKeys.detail("plan"))).toEqual(
     revised,
   );
-  expect(client.getQueryState(pageKeys.list)?.isInvalidated).toBe(true);
 });
 
 test("deleting a page after a checklist save keeps its detail cache removed", async () => {
@@ -208,7 +204,6 @@ test("deleting a page after a checklist save keeps its detail cache removed", as
     },
   );
   client.setQueryData(pageKeys.detail("plan"), page("plan"));
-  client.setQueryData(pageKeys.list, [page("plan")]);
 
   // The server saved the check, but its successful response is still in flight.
   const mutation = mutate("plan", "a");
@@ -224,7 +219,6 @@ test("deleting a page after a checklist save keeps its detail cache removed", as
 
   expect(client.getQueryData(pageKeys.detail("plan"))).toBeUndefined();
   expect(requestedBeforeSaveFinished).toEqual(["PATCH"]);
-  expect(client.getQueryState(pageKeys.list)?.isInvalidated).toBe(true);
   // Reopening the deleted page must not retain any saved content after its 404.
   await expect(client.fetchQuery(pageQueryOptions("plan"))).rejects.toThrow(
     "Couldn't find that page.",

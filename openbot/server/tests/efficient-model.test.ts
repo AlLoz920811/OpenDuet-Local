@@ -5,11 +5,66 @@ import {
   modelBudgetPolicy,
 } from "../../shared/model-budget";
 import { LOAD_TOOLS } from "../../shared/tool-catalog";
+import { frameTaskBrief, frameTaskInput, frameTaskReply, TASK_FRAME } from "../../shared/task-brief";
 import {
   efficientModel,
   prepareModelCall,
 } from "../src/agents/efficient-model";
 import type { PlanLanguageModel } from "../src/agents/plan-model";
+import { createChatContext } from "../src/agents/chat-context";
+import { taskInstructionsModel } from "../src/agents/task-instructions";
+
+type Prompt = Parameters<PlanLanguageModel["doStream"]>[0]["prompt"];
+const user = (text: string): Prompt[number] => ({ role: "user", content: [{ type: "text", text }] });
+function receipt(toolName: string, toolCallId: string, value: string): Prompt {
+  return [
+    { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input: {} }] },
+    { role: "tool", content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value } }] },
+  ];
+}
+
+test("moves only OpenDuet's task instructions into the system role", async () => {
+  const sent: Prompt[] = [];
+  const model = taskInstructionsModel({
+    specificationVersion: "v3",
+    provider: "fixture",
+    modelId: "fixture",
+    supportedUrls: {},
+    async doGenerate({ prompt }) { sent.push(prompt); throw new Error("fixture"); },
+    async doStream({ prompt }) { sent.push(prompt); throw new Error("fixture"); },
+  });
+  const original = "Revisa el flujo.";
+  const correction = "Detalla el segundo paso.";
+  const quotedFrame = frameTaskBrief("Texto citado literalmente.");
+  const attachment = { type: "file" as const, mediaType: "application/pdf", data: new Uint8Array([1, 2]) };
+  const stored = frameTaskInput(
+    frameTaskReply(frameTaskReply(original, correction), quotedFrame),
+    { id: "accepted-reply", text: quotedFrame },
+  );
+  const prompt: Prompt = [
+    user(frameTaskBrief(original)),
+    ...receipt("read_state", "call", "resultado"),
+    { role: "user", content: [{ type: "text", text: stored }, attachment] },
+  ];
+  await expect(model.doStream({ prompt })).rejects.toThrow("fixture");
+  await expect(model.doGenerate({ prompt: [user("Pregunta normal")] })).rejects.toThrow("fixture");
+  expect(sent[0]).toEqual([
+    { role: "system", content: TASK_FRAME.join("\n") },
+    user(original),
+    ...receipt("read_state", "call", "resultado"),
+    { role: "user", content: [
+      { type: "text", text: [original, correction, quotedFrame].join("\n\n") },
+      attachment,
+    ] },
+  ]);
+  expect(sent[1]).toEqual([user("Pregunta normal")]);
+  expect(prompt.at(-1)).toEqual({ role: "user", content: [{ type: "text", text: stored }, attachment] });
+});
+const readerDefinition = {
+  type: "function" as const,
+  name: "read_saved_context",
+  inputSchema: { type: "object" },
+};
 
 const makeBudget = () => {
   let now = 0;
@@ -158,6 +213,28 @@ test("tool selection is derived per turn, so simultaneous conversations cannot s
       makeBudget(),
     ).tools?.map((tool) => tool.name),
   ).toEqual([LOAD_TOOLS]);
+});
+
+test("chat caps combined tool schemas and retains the approval path for an active workflow", () => {
+  const budget = new ModelBudget(modelBudgetPolicy("google", {
+    OPENDUET_GOOGLE_TPM: "36000", OPENDUET_GOOGLE_INPUT_TOKENS: "30000",
+  }));
+  const workflow = "run_multi_agent_workflow";
+  const action = "perform_workflow_action";
+  const resume = "resume_multi_agent_workflow";
+  const tool = (name: string, tokens = 10) => ({
+    name, type: "function" as const, inputSchema: {}, description: "x".repeat(tokens * 3),
+  });
+  const tools = [tool(LOAD_TOOLS), tool("make_page", 6_900), tool(workflow, 3_500), tool(action), tool(resume)];
+  const prompt = [user("Revisa el inventario")];
+  const names = (options: Parameters<typeof prepareModelCall>[0], requested: string[] = []) =>
+    prepareModelCall(options, budget, requested).tools?.map(({ name }) => name);
+  expect(names({ tools, prompt })).toEqual([LOAD_TOOLS]);
+  expect(names({ tools, prompt }, ["make_page", workflow])).toEqual([LOAD_TOOLS, "make_page"]);
+  expect(names({ tools, prompt, toolChoice: { type: "tool", toolName: workflow } })).toEqual([LOAD_TOOLS, workflow]);
+  const pending = [...prompt, ...receipt(workflow, "approval-run", '{"status":"waiting"}')];
+  expect(names({ tools, prompt: pending })).toEqual([LOAD_TOOLS, action, resume]);
+  expect(names({ tools, prompt: [...pending, user("Otra consulta")] })).toEqual([LOAD_TOOLS]);
 });
 
 test("streaming keeps tool arguments, abort signals, provider options and chunks intact", async () => {
@@ -433,6 +510,65 @@ test("a provider failure or partial stream never replays an agent operation", as
   expect(calls).toBe(2);
 });
 
+test("an old AGENTS receipt keeps its exact revision without pinning the surrounding turn", async () => {
+  const guide = '{"revision":"unchanged-revision","files":[{"path":"demo/AGENTS.md","text":"Only edit demo."}]}';
+  const large = "A".repeat(105_000) + "saved-only-tail";
+  const prompt: Prompt = [
+    user("Prior instructions: report in Spanish and keep the mail read-only."),
+    ...receipt("computer_project_instructions", "guide1", guide),
+    ...receipt("computer_list_files", "listing1", large),
+    user("Continue with the summary."),
+  ];
+  const archive = createChatContext();
+  const budget = makeBudget();
+  expect(() =>
+    prepareModelCall({ prompt, tools: [readerDefinition] }, makeBudget()),
+  ).toThrow("contexto imprescindible");
+  const prepared = prepareModelCall({ prompt, tools: [readerDefinition] }, budget, [], archive);
+  const preparedText = JSON.stringify(prepared.prompt);
+  expect(preparedText).toContain("unchanged-revision");
+  expect(preparedText).not.toContain("saved-only-tail");
+  expect(preparedText).toContain("read-only");
+  expect(budget.snapshot().requestBreakdown?.contextTokensSaved).toBeGreaterThan(30_000);
+  const page = JSON.parse(await archive.tool.execute({ reference: "result:listing1", offset: 105_000 }));
+  expect(page.text).toBe("saved-only-tail");
+  expect(page.nextOffset).toBeNull();
+  expect(JSON.parse(await createChatContext().tool.execute({ reference: "result:listing1" })).ok).toBe(false);
+  expect(prompt.at(-1)).toEqual(user("Continue with the summary."));
+});
+
+test("a large current tool output is independently pageable even when no history is omitted", async () => {
+  const archive = createChatContext();
+  const raw = "ñ".repeat(85_000) + "🚀FIN";
+  const prompt = [user("Find the final record."), ...receipt("read_mail", "mail1", raw)];
+  const prepared = prepareModelCall({ prompt, tools: [readerDefinition] }, makeBudget(), [], archive);
+  const text = JSON.stringify(prepared.prompt);
+  expect(text).toContain("result:mail1");
+  expect(text).not.toContain("🚀FIN");
+  expect(JSON.parse(await archive.tool.execute({ reference: "result:mail1", offset: 85_000, limit: 1 }))).toMatchObject({
+    text: "🚀", nextOffset: 85_001, totalCharacters: 85_004,
+  });
+});
+
+test("oversized current user text is read in the same run before other tools are exposed", async () => {
+  const archive = createChatContext();
+  const prompt = [user("x".repeat(31_000) + "No enviar.")];
+  const options = { prompt, tools: [readerDefinition, { ...readerDefinition, name: "send_mail" }] };
+  const first = prepareModelCall(options, makeBudget(), [], archive);
+  expect(first.tools?.map((tool) => tool.name)).toEqual(["read_saved_context"]);
+  const [required] = archive.unreadRequest();
+  expect(required?.offset).toBeGreaterThan(0);
+  let tail = "";
+  for (let i = 0; i < 20 && archive.unreadRequest().length; i++) {
+    const pending = archive.unreadRequest()[0]!;
+    const page = JSON.parse(await archive.tool.execute({ ...pending, limit: 2000 }));
+    tail += page.text;
+  }
+  expect(tail.endsWith("No enviar.")).toBe(true);
+  expect(archive.unreadRequest()).toEqual([]);
+  expect(prepareModelCall(options, makeBudget(), [], archive).tools?.map((tool) => tool.name)).toEqual(["read_saved_context", "send_mail"]);
+});
+
 test("a current oversized prompt is rejected locally instead of retrying an impossible request", async () => {
   expect(() =>
     prepareModelCall(
@@ -447,4 +583,26 @@ test("a current oversized prompt is rejected locally instead of retrying an impo
       makeBudget(),
     ),
   ).toThrow("turno actual");
+});
+
+test("an oversized page advances by the actual Unicode cursor and preserves every character", async () => {
+  const archive = createChatContext();
+  const original = "a🚀".repeat(2500);
+  archive.remember("result:large", original);
+  const fetchPage = async (offset?: number) =>
+    JSON.parse(await archive.tool.execute({ reference: "result:large", offset, limit: 6000 }));
+  const a = await fetchPage(0);
+  const b = await fetchPage(6000);
+  expect(a.nextOffset).toBe(b.offset);
+  const pages = [a, b];
+  while (pages.at(-1)!.nextOffset !== null) {
+    const page = await fetchPage();
+    expect(page.offset).toBe(pages.at(-1)!.nextOffset);
+    expect(Array.from(page.text).length).toBeLessThanOrEqual(2000);
+    pages.push(page);
+  }
+  expect(pages.map(page => page.text).join("")).toBe(original);
+  const proof = JSON.parse(await archive.tool.execute({ reference: "result:large", verify: true, limit: 6000 }));
+  expect(proof.pages).toBe(pages.length);
+  expect(proof.sha256).toBe(new Bun.CryptoHasher("sha256").update(original).digest("hex"));
 });

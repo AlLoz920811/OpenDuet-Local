@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { DecisionPrompt, PillButton } from "@/components/duet/decision-prompt";
+import { chatServiceLanguage } from "@/lib/plugins/chat-activity";
 import {
   type TeamBotConsentDecision,
   teamBotConsentMutationOptions,
@@ -14,7 +15,6 @@ import {
 export function TeamBotConsentCard({
   botId,
   serverId,
-  message,
 }: {
   botId: string;
   serverId: string;
@@ -27,62 +27,15 @@ export function TeamBotConsentCard({
       { botId, serverId, decision },
       { onSuccess: () => setChosen(decision) },
     );
+  const receipt = chosen === "skip" ? "Omitiste el acceso." : chosen === "allow_once" ? "Autorizaste un uso."
+    : chosen === "allow_always" ? "Autorizaste a este asistente." : chosen ? "Autorizaste a todos los asistentes del equipo." : null;
   return (
-    <div
-      className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm"
-      data-team-bot-consent={serverId}
-    >
-      <p>{message}</p>
-      {chosen ? (
-        <p className="text-muted-foreground" role="status">
-          {chosen === "skip"
-            ? "Nada tuyo fue usado."
-            : chosen === "allow_once"
-              ? "Una vez, pídele a la asistente que vuelva a intentarlo."
-              : chosen === "allow_all_team_bots"
-                ? "Siempre está permitido por cada equipo asistente. Pídele que lo intente de nuevo."
-                : "Siempre está permitido por este asistente. Pídele que vuelva a intentarlo."}
-        </p>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            disabled={answer.isPending}
-            onClick={() => choose("allow_once")}
-            size="sm"
-          >
-            Permitir una vez
-          </Button>
-          <Button
-            disabled={answer.isPending}
-            onClick={() => choose("allow_always")}
-            size="sm"
-            variant="outline"
-          >
-            Siempre permite este asistente
-          </Button>
-          <Button
-            disabled={answer.isPending}
-            onClick={() => choose("allow_all_team_bots")}
-            size="sm"
-            variant="outline"
-          >
-            Siempre permitir todo Team asistentes
-          </Button>
-          <Button
-            disabled={answer.isPending}
-            onClick={() => choose("skip")}
-            size="sm"
-            variant="ghost"
-          >
-            Omitir
-          </Button>
-        </div>
-      )}
-      {answer.error ? (
-        <p className="text-destructive" role="alert">
-          {answer.error.message}
-        </p>
-      ) : null}
-    </div>
+    <DecisionPrompt data-team-bot-consent={serverId} question={chatServiceLanguage(`¿Permites que este asistente use tu cuenta de ${serverId}?`)}
+      status={receipt} error={answer.error?.message}>
+      <PillButton disabled={answer.isPending} onClick={() => choose("skip")}>Omitir</PillButton>
+      <PillButton disabled={answer.isPending} onClick={() => choose("allow_once")} primary>Permitir una vez</PillButton>
+      <PillButton disabled={answer.isPending} onClick={() => choose("allow_always")}>Siempre para este asistente</PillButton>
+      <PillButton disabled={answer.isPending} onClick={() => choose("allow_all_team_bots")}>Siempre para todo el equipo</PillButton>
+    </DecisionPrompt>
   );
 }

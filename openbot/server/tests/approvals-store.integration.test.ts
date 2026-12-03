@@ -61,6 +61,32 @@ function candidate(scope = "project"): ApprovalCandidate {
     },
   };
 }
+test("the inbox reads whole decision arguments without transferring transcripts or execution output", async () => {
+  const input = candidate("inbox-projection");
+  const payload = "saved private transcript ".repeat(4096);
+  const messages = [{ id: "u1", role: "user" as const, content: payload }];
+  const body = "the full decision ".repeat(300);
+  const action = approvalAction({
+    ...input,
+    args: { body, apiToken: "private" },
+    continuation: { ...input.continuation!, messages },
+    reviewMessages: messages,
+  });
+  const row = await store.open(action);
+  await store.saveResult(owner, row.id, { content: payload, error: "example error" });
+  const compact = (await store.listForInbox!(owner)).find((item) => item.id === row.id);
+  expect(compact?.action.args).toEqual(action.args);
+  expect(compact?.action).not.toHaveProperty("continuation");
+  expect(compact?.action).not.toHaveProperty("reviewMessages");
+  expect(compact?.result).toEqual({ error: "example error" });
+  expect((await store.listForInbox!(stranger)).some((item) => item.id === row.id)).toBe(false);
+  const inbox = await createApprovalService(store).inbox(owner);
+  expect(inbox.requests.find((item) => item.id === row.id)?.action.args).toEqual({ body, apiToken: "[private value]" });
+  const complete = await store.get(owner, row.id);
+  expect(complete.action.continuation?.messages).toEqual(messages);
+  expect(complete.result?.content).toBe(payload);
+});
+
 test("PostgreSQL stores one immutable owned request, one decision queue item and one atomic consumption", async () => {
   await store.setEnabled(owner, true);
   const action = approvalAction(candidate());

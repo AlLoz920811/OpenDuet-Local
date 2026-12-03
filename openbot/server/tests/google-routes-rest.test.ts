@@ -57,19 +57,24 @@ test("a current route uses live traffic, one request and a restricted field mask
       expect(headers.get("X-Goog-FieldMask")).not.toContain("*");
       const body = JSON.parse(String(options?.body));
       expect(body.routingPreference).toBe("TRAFFIC_AWARE_OPTIMAL");
+      expect(body.polylineEncoding).toBe("GEO_JSON_LINESTRING");
       expect(body.travelMode).toBe("DRIVE");
       expect(body.origin).toEqual({
         location: { latLng: { latitude: 20.5888, longitude: -100.3899 } },
       });
       expect(body.destination).toEqual({ address: input.destination });
       expect(body.departureTime).toBeUndefined();
-      return Response.json({ routes });
+      return Response.json({ routes: routes.map(route => ({
+        ...route,
+        polyline: { geoJsonLinestring: { type: "LineString", coordinates: [[-100.3899, 20.5888], [-100.188, 20.6226]] } },
+      })) });
     },
   );
   const result = await callTool(connection, GOOGLE_ROUTES_TOOL, input);
   expect(result.isError).toBe(false);
   expect(result.text).toContain('source="Google Routes"');
   expect(result.text).toContain('"durationSeconds":2100');
+  expect(result.text).toContain('"shape":[[-100.3899,20.5888],[-100.188,20.6226]]');
   expect(result.text).toContain('"staticDurationSeconds":1800');
   expect(result.text).toContain('"queriedAt"');
   expect(result.text).toContain("https://www.google.com/maps/dir/");
@@ -89,12 +94,13 @@ test("future departure, alternatives and Place IDs survive the complete request"
   });
   const result = await callTool(connection, GOOGLE_ROUTES_TOOL, {
     origin: "place_id:place-origin",
-    destination: "place_id:place-destination",
+    destination: "places/place-destination",
     alternatives: true,
     departureTime,
   });
   expect(result.isError).toBe(false);
   expect(result.text).toContain("origin_place_id=place-origin");
+  expect(result.text).toContain("destination_place_id=place-destination");
   expect(result.text).toContain(departureTime);
 });
 
@@ -184,4 +190,90 @@ test("an empty route, malformed response or network failure is a reported failur
   expect(result.isError).toBe(true);
   expect(result.text).not.toContain(connection.token);
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+const backupInput = { origin: "20.5930,-100.3922", destination: "20.6226,-100.1875" };
+const mapsKey = "synthetic-azure-key";
+
+test("Google denial falls back to Azure Maps and preserves the traffic duration and source", async () => {
+  const fetchMock = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response("", { status: 403 }))
+    .mockImplementationOnce(async (url, options) => {
+      const endpoint = new URL(String(url));
+      expect(endpoint.hostname).toBe("atlas.microsoft.com");
+      expect(endpoint.pathname).toBe("/route/directions");
+      expect(endpoint.searchParams.get("api-version")).toBe("2025-01-01");
+      expect(endpoint.searchParams.get("subscription-key")).toBe(mapsKey);
+      const body = JSON.parse(String(options?.body));
+      expect(body.features[0].geometry.coordinates).toEqual([-100.3922, 20.593]);
+      expect(body.optimizeRoute).toBe("fastestWithTraffic");
+      expect(body.departAt).toBeUndefined();
+      return Response.json({
+        features: [{ properties: {
+          type: "RoutePath", distanceInMeters: 34_200,
+          durationTrafficInSeconds: 2500, durationInSeconds: 2200,
+        } }],
+      });
+    });
+  const result = await callTool(connection, GOOGLE_ROUTES_TOOL, backupInput, {
+    OPENDUET_AZURE_MAPS_KEY: mapsKey,
+    OPENDUET_AWS_LOCATION_REGION: "us-east-2",
+  });
+  expect(result.isError).toBe(false);
+  expect(result.text).toContain('"source":"Azure Maps"');
+  expect(result.text).toContain('"durationSeconds":2500');
+  expect(result.text).toContain('"staticDurationSeconds":2200');
+  expect(result.text).not.toContain(mapsKey);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test("Azure failure sends one signed traffic request to Amazon Location", async () => {
+  const keys = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] as const;
+  const previous = keys.map(key => process.env[key]);
+  process.env.AWS_ACCESS_KEY_ID = "fixture-access-id";
+  process.env.AWS_SECRET_ACCESS_KEY = "fixture-secret-key";
+  try {
+    const fetchMock = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("", { status: 429 }))
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockImplementationOnce(async (url, options) => {
+        expect(String(url)).toBe("https://routes.geo.us-east-2.amazonaws.com/v2/routes");
+        expect(new Headers(options?.headers).get("Authorization")).toContain("/us-east-2/geo-routes/aws4_request");
+        const body = JSON.parse(String(options?.body));
+        expect(body.DepartNow).toBe(true);
+        expect(body.Traffic.Usage).toBe("UseTrafficData");
+        expect(body.Origin).toEqual([-100.3922, 20.593]);
+        return Response.json({ Routes: [{ Summary: { Distance: 33800, Duration: 1959 } }] });
+      });
+    const result = await callTool(connection, GOOGLE_ROUTES_TOOL, backupInput, {
+      OPENDUET_AZURE_MAPS_KEY: mapsKey,
+      OPENDUET_AWS_LOCATION_REGION: "us-east-2",
+    });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain('"source":"Amazon Location Service"');
+    expect(result.text).toContain('"durationSeconds":1959');
+    expect(result.text).toContain("HTTP 503");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  } finally {
+    keys.forEach((key, i) => {
+      const value = previous[i];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
+});
+
+test("a successful primary request makes no backup calls and unsupported Place IDs stay private", async () => {
+  const env = { OPENDUET_AZURE_MAPS_KEY: mapsKey, OPENDUET_AWS_LOCATION_REGION: "us-east-2" };
+  const fetchMock = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ routes }))
+    .mockResolvedValueOnce(new Response("", { status: 403 }));
+  expect((await callTool(connection, GOOGLE_ROUTES_TOOL, backupInput, env)).isError).toBe(false);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const result = await callTool(connection, GOOGLE_ROUTES_TOOL, {
+    ...backupInput, origin: "place_id:fixture",
+  }, env);
+  expect(result.isError).toBe(true);
+  expect(result.text).toContain("direcciones o coordenadas");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });

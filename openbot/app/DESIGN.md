@@ -355,6 +355,8 @@ La entrega ofrece gzip cuando reduce el tamaño de un archivo final apto para co
 
 ### Status and freshness
 
+La identidad del agente se muestra con un punto de color junto al nombre en el catálogo, las tareas y la actividad del chat. La paleta de `AgentRoleLabel` define 22 colores con variantes para ambos temas. Las etiquetas escritas e iconos de estado indican el progreso.
+
 WorkBadge combina SVG y palabra. Conexión, última lectura y última comprobación del modelo son textos separados del progreso. Los estados de carga, vacío y error se expresan con frases; un fallo de actualización conserva la lectura anterior y ofrece reintento. La disponibilidad histórica de un modelo no se presenta como actividad actual.
 
 ## Do's and Don'ts

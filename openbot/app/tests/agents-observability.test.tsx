@@ -157,7 +157,7 @@ test("catalog renders all eleven agent roles and separates activity from histori
   expect(view.getAllByText("Actividad sin datos actuales")).toHaveLength(11);
 });
 
-test("Motion API roles render their models, effort, skills and gated tools", () => {
+test("Motion Creative API roles render their models, effort, skills and gated tools", () => {
   const motion = [
     "director",
     "guionista",
@@ -261,7 +261,7 @@ test("Motion API roles render their models, effort, skills and gated tools", () 
   expect(view.queryByText("undefined")).toBeNull();
 });
 
-test("Motion workflow dependencies and future role labels never crash inspection", () => {
+test("Motion Creative workflow dependencies and future role labels never crash inspection", () => {
   const run: WorkflowSummary = {
     ...runs[0]!,
     id: "motion-fixture",

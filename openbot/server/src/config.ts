@@ -1472,6 +1472,11 @@ export function loadConfig(
       : {}),
     ...(workerSharedSecret ? { workerSharedSecret } : {}),
   };
+  if (!loaded.singleUser && loaded.computer?.provider === "shared") {
+    throw new Error(
+      "Authenticated deployments cannot use a shared computer workspace. Configure COMPUTER_SUPERVISOR_URL or COMPUTER_SANDBOX_NAMESPACE, or disable the computer.",
+    );
+  }
   // After everything above, so its refusals keep the order they were always raised in.
   return {
     ...loaded,

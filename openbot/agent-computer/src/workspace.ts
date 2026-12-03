@@ -48,6 +48,8 @@ import {
   type FileReadRangeResult,
 } from "../../shared/file-read";
 
+import { MAX_FILE_LIST_PAGE, parseFileListPage } from "../../shared/file-list";
+
 export class WorkspacePathError extends Error {
   constructor(message: string) {
     super(message);
@@ -100,7 +102,7 @@ export type WorkspaceEntry = {
 export const DEFAULT_WORKSPACE_LIMITS: WorkspaceLimits = {
   readBytes: 64_000,
   writeBytes: 1_000_000,
-  listEntries: 500,
+  listEntries: MAX_FILE_LIST_PAGE,
   downloadBytes: 100 * 1024 * 1024,
 };
 
@@ -200,7 +202,7 @@ export function createWorkspace(
     return resolved;
   }
 
-  // PROJECTS is a collection of project roots, not a writable scope of its own.
+  // Each project collection contains individual, independently reviewed shell scopes.
   // Discovery is read-only; the gateway separately authorizes creation of each default guide.
   async function projectDefaults(paths: string[], shell: boolean) {
     const defaults = new Set<string>();
@@ -209,14 +211,14 @@ export function createWorkspace(
       const target = await resolvePath(path, true);
       const parts = relative(root, target).split(sep);
       if (
-        parts[0] !== "PROJECTS" ||
+        !(parts[0] === "Sandbox" || parts[0] === "PROJECTS") ||
         !parts[1] ||
         parts[1].startsWith(".") ||
         parts[1] === "AGENTS.md" ||
         (parts.length === 2 && !shell)
       )
         continue;
-      const guide = join("PROJECTS", parts[1], "AGENTS.md");
+      const guide = join(parts[0], parts[1], "AGENTS.md");
       const full = await resolvePath(guide, true);
       if (full !== resolve(root, guide))
         throw new WorkspacePathError(
@@ -242,19 +244,46 @@ export function createWorkspace(
     return [...defaults].sort();
   }
 
-  async function initializeProjectDefault(path: string) {
-    if (!/^PROJECTS\/[^/\\.][^/\\]*\/AGENTS\.md$/.test(path))
+  async function ensureDirectory(path: string) {
+    if (typeof path !== "string" || path.length > 1024 ||
+        path.split("/").some((part) => !part || part === "." || part === ".." ||
+          part.startsWith(".") || /[\\:\x00-\x1f]/.test(part) || part !== part.trim())) {
+      throw new WorkspacePathError("Specify a folder relative to the workspace.");
+    }
+    const root = await realpath(rootPath);
+    let parent = root;
+    for (const part of path.split("/")) {
+      const target = join(parent, part);
+      try {
+        await mkdir(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      if (!(await lstat(target)).isDirectory() || await realpath(target) !== target)
+        throw new WorkspacePathError("The requested path must contain only workspace directories.");
+      parent = target;
+    }
+    return { path };
+  }
+
+  async function initializeProjectDefault(path: string, explicit = false) {
+    if (!explicit && !/^(?:Sandbox|PROJECTS)\/[^/\\.][^/\\]*\/AGENTS\.md$/.test(path))
       throw new WorkspacePathError(
-        "A project guide must be PROJECTS/name/AGENTS.md.",
+        "Specify the default guide of a project in Sandbox or PROJECTS.",
       );
-    const pending = await projectDefaults([path], false);
-    if (!pending.length) return { path, created: false };
+    if (!path.endsWith("/AGENTS.md")) throw new WorkspacePathError("Invalid guide path.");
+    const directory = path.slice(0, -"/AGENTS.md".length);
+    if (explicit && ["Sandbox", "PROJECTS"].includes(directory))
+      throw new WorkspacePathError("Specify a project inside the collection.");
+    if (!explicit && !(await projectDefaults([path], false)).length) return { path, created: false };
+    await ensureDirectory(directory);
+    if (explicit && (await readdir(await resolvePath(directory, false))).length)
+      return { path, created: false };
     const text = await readFile(
       new URL("./default-project-agents.md", import.meta.url),
       "utf8",
     );
     const full = await resolvePath(path, true);
-    await mkdir(dirname(full), { recursive: true });
     // Exclusive creation preserves an existing guide, including one created concurrently.
     try {
       await writeFile(full, text, { flag: "wx" });
@@ -289,9 +318,9 @@ export function createWorkspace(
 
     const writableDirectories = shell ? [...destinations].sort() : [];
     if (shell) {
-      if (destinations.has(root) || destinations.has(join(root, "PROJECTS")))
+      if ([root, join(root, "Sandbox"), join(root, "PROJECTS")].some((path) => destinations.has(path)))
         throw new WorkspacePathError(
-          "Shell writes need a specific project folder. Use PROJECTS/name for a new project; the workspace and PROJECTS collection cannot be granted as a whole.",
+          "Shell writes need a specific project folder. Use Sandbox/name for a new project. The workspace and project collections cannot be granted as a whole.",
         );
       // Editors create temporary files and rename them. Landlock grants a whole directory for
       // that, so review any deeper guide the same command could reach before granting it.
@@ -348,24 +377,26 @@ export function createWorkspace(
   return {
     resolvePath,
     projectDefaults,
+    ensureDirectory,
     initializeProjectDefault,
     projectInstructionScope,
     async projectInstructionPaths(paths: string[]): Promise<string[]> {
       return (await projectInstructionScope(paths, false)).paths;
     },
 
-    /**
-     * What is in the workspace.
-     *
-     * Recursive, because a Bot that saved `reports/august/summary.csv` needs to find it again, and a
-     * listing that stops at the first level would show a `reports` directory and no way in. List
-     * each level before descending so a busy subfolder cannot hide other top-level entries.
-     */
-    async list(requested = "."): Promise<{
+    /** Return only immediate children, in stable name order with a cursor. */
+    async list(requested = ".", page: { limit?: unknown; cursor?: unknown } = {}): Promise<{
       path: string;
       entries: WorkspaceEntry[];
       truncated: boolean;
+      nextCursor?: string;
     }> {
+      let options: ReturnType<typeof parseFileListPage>;
+      try {
+        options = parseFileListPage(page);
+      } catch (error) {
+        throw new WorkspaceFileError(error instanceof Error ? error.message : String(error));
+      }
       const root = await realpath(rootPath);
       // "." and "" both mean the workspace itself, which `resolvePath` would reject as a bare relative
       // path with nothing in it. Anything else goes through the same confinement as a read.
@@ -382,32 +413,23 @@ export function createWorkspace(
         throw new WorkspaceFileError(`${requested} is a file, not a folder.`);
       }
 
-      const entries: WorkspaceEntry[] = [];
-      const directories = [start];
-      for (const dir of directories) {
-        const found = await readdir(dir, { withFileTypes: true });
-        for (const item of found) {
-          if (entries.length >= limits.listEntries) {
-            return { path: requested, entries, truncated: true };
-          }
-          const full = `${dir}/${item.name}`;
-          // Relative to the workspace root, because that is the only form a Bot may name in a request.
-          const shown = full.slice(root.length + 1);
-          if (item.isDirectory()) {
-            entries.push({ path: shown, kind: "folder" });
-            directories.push(full);
-            continue;
-          }
-          if (!item.isFile()) continue;
-          const size = await stat(full).catch(() => null);
-          entries.push({
-            path: shown,
-            kind: "file",
-            ...(size ? { bytes: size.size } : {}),
-          });
-        }
-      }
-      return { path: requested, entries, truncated: false };
+      const { cursor } = options;
+      const limit = Math.min(options.limit, limits.listEntries);
+      const found = (await readdir(start, { withFileTypes: true }))
+        .filter((item) => (item.isDirectory() || item.isFile()) &&
+          (cursor === undefined || item.name > cursor))
+        .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+      const selected = found.slice(0, limit);
+      const entries = await Promise.all(selected.map(async (item): Promise<WorkspaceEntry> => {
+        const full = join(start, item.name);
+        const path = relative(root, full).split(sep).join("/");
+        if (item.isDirectory()) return { path, kind: "folder" };
+        const size = await lstat(full).catch(() => null);
+        return { path, kind: "file", ...(size?.isFile() ? { bytes: size.size } : {}) };
+      }));
+      const truncated = found.length > limit;
+      const last = selected.at(-1);
+      return { path: requested, entries, truncated, ...(truncated && last ? { nextCursor: last.name } : {}) };
     },
 
     /** Read a text file. Bounded, and it says when it gave you less than the whole thing. */

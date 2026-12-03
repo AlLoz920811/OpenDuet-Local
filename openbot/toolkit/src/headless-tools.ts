@@ -10,6 +10,7 @@ import {
   type ToolCall,
 } from "@ag-ui/client";
 import { Observable, type Subscription } from "rxjs";
+import { pilotExecution } from "@openbot/shared/pilot-execution";
 import { withApprovalContext } from "./continuation";
 import type { AuditInitiator } from "./initiator";
 
@@ -200,6 +201,7 @@ export class HeadlessToolsMiddleware extends Middleware {
                 forwardedProps: request.forwardedProps,
                 initiator: this.initiator,
               };
+              await pilotExecution.getStore()?.checkpoint(controller.signal);
               const result = await withApprovalContext(continuation, () =>
                 tool.execute(args, {
                   toolCallId: call.id,

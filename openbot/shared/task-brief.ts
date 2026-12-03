@@ -60,14 +60,8 @@ export function frameTaskInput(
   return `${INPUT_PREFIX}${JSON.stringify(acceptedReply)}\n\n${text}`;
 }
 
-/**
- * Decode the task input's kind and exact person-authored text, including historical encodings.
- * A whole-frame prefix match means quoting just one instruction line is not mistaken for a frame.
- */
-export function readTaskFrame(
-  text: string,
-): { kind: "brief" | "reply"; text: string; inputId?: string } | null {
-  if (!text.startsWith(INPUT_PREFIX)) return readTaskContent(text);
+function readAcceptedInput(text: string) {
+  if (!text.startsWith(INPUT_PREFIX)) return null;
   const end = text.indexOf("\n\n", INPUT_PREFIX.length);
   if (end === -1) return null;
   let accepted: { id?: unknown; text?: unknown } | null;
@@ -82,13 +76,12 @@ export function readTaskFrame(
     typeof accepted.text !== "string"
   )
     return null;
-  // Accepted words are opaque: even a complete task frame quoted by the person stays literal.
-  return { kind: "reply", text: accepted.text, inputId: accepted.id };
+  return { id: accepted.id, text: accepted.text, instruction: text.slice(end + 2) };
 }
 
 function readTaskContent(
   text: string,
-): { kind: "brief" | "reply"; text: string } | null {
+): { kind: "brief" | "reply"; text: string; earlier?: string } | null {
   if (text.startsWith(BRIEF_PREFIX))
     return { kind: "brief", text: text.slice(BRIEF_PREFIX.length) };
   if (!text.startsWith(PREFIX)) return null;
@@ -105,6 +98,7 @@ function readTaskContent(
       return {
         kind: "reply",
         text: rest.slice(offset + REPLY_SEPARATOR.length),
+        earlier: rest.slice(lineEnd + 1, offset),
       };
   }
   // Historical frames have no length. Keep their first-separator contract so a separator quoted
@@ -112,7 +106,45 @@ function readTaskContent(
   const reply = rest.indexOf(REPLY_SEPARATOR);
   return reply === -1
     ? { kind: "brief", text: rest }
-    : { kind: "reply", text: rest.slice(reply + REPLY_SEPARATOR.length) };
+    : {
+        kind: "reply",
+        text: rest.slice(reply + REPLY_SEPARATOR.length),
+        earlier: rest.slice(0, reply),
+      };
+}
+
+/**
+ * Decode the task input's kind and exact person-authored text, including historical encodings.
+ * A whole-frame prefix match means quoting just one instruction line is not mistaken for a frame.
+ */
+export function readTaskFrame(
+  text: string,
+): { kind: "brief" | "reply"; text: string; inputId?: string } | null {
+  const accepted = readAcceptedInput(text);
+  // Accepted words are opaque: even a complete task frame quoted by the person stays literal.
+  if (accepted) return { kind: "reply", text: accepted.text, inputId: accepted.id };
+  const frame = readTaskContent(text);
+  return frame && { kind: frame.kind, text: frame.text };
+}
+
+/** Restore the original user content for a model, including older requests carried by a reply. */
+export function taskInputsForModel(text: string): string[] | null {
+  const inputs: string[] = [];
+  let current = text;
+  for (;;) {
+    const accepted = readAcceptedInput(current);
+    const frame = readTaskContent(accepted?.instruction ?? current);
+    const words = accepted?.text ?? frame?.text;
+    if (words === undefined) {
+      if (!inputs.length) return null;
+      inputs.push(current);
+      break;
+    }
+    inputs.push(words);
+    if (frame?.earlier === undefined) break;
+    current = frame.earlier;
+  }
+  return inputs.reverse();
 }
 
 /** The person's ask or latest correction, or null if the message has no task frame. */

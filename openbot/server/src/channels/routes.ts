@@ -49,6 +49,7 @@ import {
   MAX_CHANNEL_EVENT_TEXT_BYTES,
 } from "./notifications";
 import { replyEnding } from "../proactive/engine";
+import { CONVERSATION_FOLDER_KIND, conversationFolder } from "./workspace";
 import { WORK_OFFERED_TOPIC } from "../work/queue";
 import { FIRST_DAY_KIND } from "./first-day";
 import { briefDate, MORNING_BRIEF_KIND } from "./morning-brief";
@@ -392,6 +393,8 @@ export function createChannelStore(
   database: Database,
   profileStore: AgentProfileStore,
   threadIdentity: ThreadIdentity,
+  computerIsolation?: "shared" | "per-bot",
+  ownerOnlyComputers = false,
 ): ChannelStore {
   /**
    * Making a channel, on a transaction the caller already holds.
@@ -433,9 +436,14 @@ export function createChannelStore(
       }),
     );
 
+    const eligibleComputers = ownerOnlyComputers
+      ? agentIds.filter(botId => profilesById.get(botId)?.ownerUserId === actor.id)
+      : agentIds;
+    const workspaceFolder = computerIsolation && eligibleComputers.length ? conversationFolder(name, id) : null;
     await transaction.insert(channels).values({
       id,
       name,
+      workspaceFolder,
       description: PRIVATE_AGENT_CHANNEL_DESCRIPTION,
     });
     await transaction.insert(channelMemberships).values({
@@ -451,6 +459,13 @@ export function createChannelStore(
       threadId,
     });
 
+    if (workspaceFolder) {
+      const computers = computerIsolation === "shared" ? eligibleComputers.slice(0, 1) : eligibleComputers;
+      await transaction.insert(workItems).values(computers.map((botId) => ({
+        kind: CONVERSATION_FOLDER_KIND, key: `${id}:${botId}`,
+        payload: { botId, team: name, channelId: id, ownerUserId: actor.id },
+      })));
+    }
     return { id, name, agentIds, threadId, active: true, lastMessageAt: null };
   };
 
@@ -1288,6 +1303,7 @@ export function createChannelRoutes(
   startFirstDay?: () => void,
   /** Runs a morning brief this replica just queued now, rather than at the next sweep. */
   startMorningBrief?: () => void,
+  readTurnTimes?: (thread: string) => Promise<Record<string, { started: number; ended?: number }>>,
 ) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
@@ -1568,6 +1584,19 @@ export function createChannelRoutes(
       return context.body(null, 204);
     } catch (error) {
       return mapStoreError(context, error);
+    }
+  });
+
+  if (readTurnTimes) routes.get("/:channelId/turn-times", requireUser, async (context) => {
+    const channel = await store.get(context.var.actor, context.req.param("channelId"));
+    if (!channel) return context.json({ error: "Conversación no disponible." }, 404);
+    try {
+      context.header("Cache-Control", "private, no-store");
+      return context.json({ times: await readTurnTimes(channel.threadId) });
+    } catch (error) {
+      // The channel exists before its first prompt creates a thread in the history store.
+      if ((error as { status?: number } | null)?.status === 404) return context.json({ times: {} });
+      return context.json({ error: "No se pudo recuperar la duración de los turnos." }, 502);
     }
   });
 

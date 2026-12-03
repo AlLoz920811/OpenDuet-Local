@@ -10,6 +10,7 @@ import {
   type Workflow,
 } from "../src/openduet/multiagent/contracts";
 import type { ModelCall } from "../src/openduet/multiagent/models";
+import { createOrchestrationCall } from "../src/openduet/multiagent/orchestration-call";
 import {
   createAgentRunner,
   geospatialToolRefs,
@@ -90,7 +91,7 @@ test("geospatial runner records actual tool evidence and resumes without replayi
   const call: ModelCall = async (model, _effort, body) => {
     expect(model).toBe("gemini-3.8-flash");
     expect((body.tools as { name: string }[]).map((tool) => tool.name)).toEqual(
-      [routeName],
+      [routeName, "read_observation"],
     );
     const parameters = (
       body.tools as { parameters: Record<string, unknown> }[]
@@ -182,6 +183,50 @@ test("geospatial runner records actual tool evidence and resumes without replayi
   expect(await invoke(saved)).toEqual(outcome);
   expect(calls).toBe(2);
   expect(executed).toBe(1);
+});
+
+test("the geospatial runner changes to Azure after a provider failure and preserves tool receipts", async () => {
+  const routeName = toolNameFor(expectedRefs[0]!);
+  const attempts: string[] = [];
+  let toolRuns = 0;
+  let saved: Checkpoint | undefined;
+  const outcome = { text: "30 minutos.", evidence: ["durationSeconds=1800"], artifacts: [] };
+  const call = createOrchestrationCall(async model => {
+    attempts.push(model);
+    throw Object.assign(new Error("Provider payment required"), { status: 402 });
+  }, async (model, _effort, body) => {
+    attempts.push(model);
+    if (attempts.length === 2)
+      return { status: "completed", output: [
+        { type: "function_call", call_id: "geo-route", name: routeName, arguments: '{"origin":"Querétaro"}' },
+      ] };
+    expect(JSON.stringify(body.input)).toContain("durationSeconds");
+    return { status: "completed", output: [
+      { type: "message", content: [{ type: "output_text", text: JSON.stringify(outcome) }] },
+    ] };
+  }, undefined);
+  const runner = createAgentRunner({
+    ownerId: "synthetic-owner", botId: "synthetic-bot", call,
+    research: async () => ({ text: "Unused" }),
+    tools: async () => [{
+      definition: { name: routeName, description: "Fixture", parameters: { type: "object" } },
+      execute: async () => {
+        toolRuns++;
+        return '{"durationSeconds":1800}';
+      },
+    }],
+  });
+  expect(await runner({
+    task: { ...task, checkpoint: {
+      input: [], calls: [], steps: 0, model: { model: "gemini-4-hydrogen", effort: "low" },
+    } },
+    dependencies: [], signal: new AbortController().signal,
+    checkpoint: async state => { saved = structuredClone(state); },
+  })).toEqual(outcome);
+  expect(attempts).toEqual(["gemini-4-hydrogen", "gpt-6.2-sol", "gpt-6.2-sol"]);
+  expect(toolRuns).toBe(1);
+  expect(saved?.executedModel).toBe("gpt-6.2-sol");
+  expect(saved?.calls[0]?.result).toContain("1800");
 });
 
 test("a model cannot invoke a geospatial tool missing from its current grant catalog", async () => {

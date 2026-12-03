@@ -63,7 +63,7 @@ export function VoiceSheet({
           initialFocus={popup}
           ref={popup}
         >
-          <div className="mx-auto flex w-full max-w-[430px] flex-1 flex-col items-center px-6 pt-[max(env(safe-area-inset-top),24px)] pb-[max(env(safe-area-inset-bottom),28px)]">
+          <div data-dialog-pop className="mx-auto flex w-full max-w-[430px] flex-1 flex-col items-center px-6 pt-[max(env(safe-area-inset-top),24px)] pb-[max(env(safe-area-inset-bottom),28px)]">
             <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
               <MicOrb size={132} state={orb} />
               <DialogPrimitive.Title className="type-big mt-14 max-w-[300px] text-balance font-semibold">

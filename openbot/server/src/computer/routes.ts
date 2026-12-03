@@ -26,6 +26,7 @@ import { dryRunAgainstHistory, REPLAYABLE_EVENT_TYPES } from "./policy-dry-run";
 import { type PolicyStore, parseActionPolicy } from "./policy-store";
 import {
   instructionsRevisionSchema,
+  listFilesInputSchema,
   projectPathsSchema,
   readFileInputSchema,
   viewportInputSchema,
@@ -608,13 +609,11 @@ export function createComputerRoutes(
   });
 
   routes.post("/:botId/files/list", (context) =>
-    act(context, (botId, actor, body) =>
-      gateway.listFiles(botId, actor, {
-        ...(typeof body?.path === "string" && body.path.trim()
-          ? { path: body.path.trim() }
-          : {}),
-      }),
-    ),
+    act(context, (botId, actor, body) => {
+      const parsed = listFilesInputSchema.safeParse(body ?? {});
+      if (!parsed.success) return { error: "Invalid file list request." };
+      return gateway.listFiles(botId, actor, parsed.data);
+    }),
   );
 
   routes.post("/:botId/files/read", (context) =>
@@ -638,12 +637,15 @@ export function createComputerRoutes(
         return { error: "Supply 1–20 workspace-relative project file paths." };
       if (body?.shell !== undefined && typeof body.shell !== "boolean")
         return { error: "Shell scope must be a boolean." };
+      if (body?.directory !== undefined && typeof body.directory !== "boolean")
+        return { error: "Folder creation must be a boolean." };
       return gateway.projectInstructions(
         botId,
         actor,
         paths.data,
         signal,
         body?.shell === true,
+        body?.directory === true,
       );
     }),
   );
@@ -671,6 +673,68 @@ export function createComputerRoutes(
       );
       return new Response(file.body, {
         headers: downloadHeaders(file.name, file.bytes),
+      });
+    } catch (error) {
+      return actionFailure(context, error);
+    }
+  });
+
+  routes.get("/:botId/files/video", async (context) => {
+    const path = context.req.query("path")?.trim();
+    if (!path || !/\.mp4$/i.test(path)) {
+      return context.json({ error: "Indica la ruta de un video MP4." }, 400);
+    }
+    try {
+      const file = await gateway.downloadFile(
+        context.req.param("botId"),
+        actorOf(context.var.actor),
+        { path },
+        context.req.raw.signal,
+      );
+      const reader = file.body.getReader();
+      const initial: Uint8Array[] = [];
+      const header = new Uint8Array(12);
+      let length = 0;
+      try {
+        while (length < header.length) {
+          const next = await reader.read();
+          if (next.done) break;
+          initial.push(next.value);
+          const count = Math.min(next.value.length, header.length - length);
+          header.set(next.value.subarray(0, count), length);
+          length += count;
+        }
+      } catch (error) {
+        await reader.cancel().catch(() => {});
+        throw error;
+      }
+      if (length < header.length ||
+          new DataView(header.buffer).getUint32(0) < 16 ||
+          new TextDecoder().decode(header.subarray(4, 8)) !== "ftyp") {
+        await reader.cancel().catch(() => {});
+        return context.json({ error: "El archivo no tiene una cabecera MP4 válida." }, 415);
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const prefix = initial.shift();
+          if (prefix) {
+            controller.enqueue(prefix);
+            return;
+          }
+          const next = await reader.read();
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": String(file.bytes),
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "sandbox; default-src 'none'",
+        },
       });
     } catch (error) {
       return actionFailure(context, error);

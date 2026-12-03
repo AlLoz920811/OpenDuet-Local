@@ -79,10 +79,9 @@ function DialogContent({
            * laptop must not push its own submit button off the bottom of the screen, which is exactly
            * where somebody looks for it.
            *
-           * It opens from 96% at the entrance duration and closes to 98% at the tap one: leaving, it
-           * only needs to be seen going. With reduced motion it fades without the scale.
+           * The shared dialog pop handles entry. The exit scales down at the tap duration.
            */
-          "-translate-x-1/2 -translate-y-1/2 fixed top-1/2 left-1/2 z-50 flex max-h-[85svh] w-[calc(100%-2rem)] max-w-lg flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-sm text-popover-foreground shadow-lg transition-[opacity,scale] duration-[var(--duet-dur-enter)] data-ending-style:duration-[var(--duet-dur-tap)] data-ending-style:opacity-0 data-starting-style:opacity-0 motion-safe:data-ending-style:scale-[0.98] motion-safe:data-starting-style:scale-[0.96]",
+          "-translate-x-1/2 -translate-y-1/2 fixed top-1/2 left-1/2 z-50 flex max-h-[85svh] w-[calc(100%-2rem)] max-w-lg flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-sm text-popover-foreground shadow-lg transition-[opacity,scale] duration-[var(--duet-dur-enter)] data-ending-style:duration-[var(--duet-dur-tap)] data-ending-style:opacity-0 data-starting-style:opacity-0 motion-safe:data-ending-style:scale-[0.98]",
           className,
         )}
         {...props}

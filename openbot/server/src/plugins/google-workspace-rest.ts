@@ -1,5 +1,5 @@
 import { cutAtCodeUnits } from "../channels/text";
-import { calendarTools, callCalendarTool } from "./google-calendar-write";
+import { calendarMeetDetails, calendarTools, callCalendarTool } from "./google-calendar-write";
 import type { McpCallResult, McpTool } from "./mcp";
 
 /**
@@ -1166,7 +1166,7 @@ type CalendarEvent = {
   end?: { dateTime?: string; date?: string };
   organizer?: { email?: string; displayName?: string };
   attendees?: { email?: string }[];
-};
+} & Parameters<typeof calendarMeetDetails>[0];
 
 /**
  * One event in the contract's shape. An all-day event's start is a date rather than a date-time,
@@ -1187,6 +1187,7 @@ function eventOf(event: CalendarEvent) {
       .map((attendee) => attendee.email)
       .filter((email): email is string => typeof email === "string"),
     status: event.status ?? "confirmed",
+    ...calendarMeetDetails(event),
   };
 }
 

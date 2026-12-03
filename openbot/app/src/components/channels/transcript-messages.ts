@@ -1,5 +1,46 @@
 import type { Message } from "@ag-ui/core";
 
+export const USER_STOP_ACTIVITY = "openbot:user-stopped-turn";
+export const USER_STOP_REPLY = "Detuve la respuesta. Dime cómo quieres continuar.";
+
+// Store only turn anchors in this tab. The acknowledgement belongs to the transcript, not the model input.
+export function readStoppedTurns(channelId: string): Set<string | null> {
+  try {
+    const ids: unknown = JSON.parse(sessionStorage.getItem(`${USER_STOP_ACTIVITY}:${channelId}`) ?? "[]");
+    if (Array.isArray(ids)) return new Set(ids.filter((id) => typeof id === "string"));
+  } catch { /* The live chat still works when storage is unavailable. */ }
+  return new Set();
+}
+
+export function rememberStoppedTurn(channelId: string, turns: ReadonlySet<string | null>, id: string | null) {
+  const next = new Set(turns).add(id);
+  try {
+    sessionStorage.setItem(`${USER_STOP_ACTIVITY}:${channelId}`, JSON.stringify([...next].filter((id) => id !== null)));
+  } catch { /* Keep the in-memory markers. */ }
+  return next;
+}
+
+export function withStoppedTurns(messages: Message[], turns: ReadonlySet<string | null>): Message[] {
+  if (!turns.size) return messages;
+  const result: Message[] = [];
+  let prompt: string | null = null;
+  const closeTurn = () => {
+    if (turns.has(prompt)) result.push({
+      id: `${USER_STOP_ACTIVITY}:${prompt ?? "before-history"}`,
+      role: "activity", activityType: USER_STOP_ACTIVITY, content: {},
+    });
+  };
+  for (const message of messages) {
+    if (message.role === "user") {
+      closeTurn();
+      prompt = message.id;
+    }
+    result.push(message);
+  }
+  closeTurn();
+  return result;
+}
+
 /**
  * What a transcript shows while a brand-new channel is still joining.
  *

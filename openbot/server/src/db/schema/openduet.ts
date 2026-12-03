@@ -9,11 +9,15 @@ import { sql } from "drizzle-orm";
 import {
   check,
   index,
+  boolean,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { SavedLink } from "../../openduet/saved-links";
+import type { RunCommandResult } from "../../computer/schema";
 import type { PageContent, PageKind } from "../../openduet/page-content";
 import { agents, channels, users } from "./core";
 import { jsonb } from "./json";
@@ -182,3 +186,62 @@ export const openduetChannels = pgTable(
     ),
   ],
 );
+
+/** An index of assistant-delivered links derived from the member's own thread. */
+export const openDuetSavedLinks = pgTable(
+  "openduet_saved_links",
+  {
+    ownerUserId: text("owner_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    channelId: text("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+    botId: text("bot_id").notNull().references(() => agents.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    sourceAt: timestamp("source_at", { withTimezone: true }).notNull(),
+    indexedAt: timestamp("indexed_at", { withTimezone: true }).notNull().defaultNow(),
+    links: jsonb("links").$type<SavedLink[]>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.ownerUserId, table.channelId, table.botId] })],
+);
+
+/** Personal chat board. A task's stable identity outlives its visible number. */
+export const chatJobs = pgTable("openduet_chat_jobs", {
+  id: text("id").primaryKey().references(() => openduetTasks.id, { onDelete: "cascade" }),
+  owner: text("owner").notNull().references(() => users.id, { onDelete: "cascade" }),
+  bot: text("bot").notNull(),
+  thread: text("thread").notNull().unique(),
+  clientKey: text("client_key").notNull(),
+  cohort: text("cohort").notNull(),
+  labeled: boolean("labeled").notNull().default(false),
+  prompt: text("prompt").notNull(),
+  intent: text("intent").notNull().default("run"),
+  phase: text("phase").notNull().default("ready"),
+  answer: text("answer"),
+  created: timestamp("created", { withTimezone: true }).notNull().defaultNow(),
+}, t => [uniqueIndex("chat_jobs_owner_key").on(t.owner,t.clientKey), index("chat_jobs_board").on(t.owner,t.bot,t.created)]);
+export const chatJobEvents = pgTable("openduet_chat_job_events", {
+  id: text("id").primaryKey(),
+  job: text("job").notNull().references(() => chatJobs.id, { onDelete: "cascade" }),
+  at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  kind: text("kind").notNull(),
+  resource: text("resource").notNull(),
+}, t => [index("chat_job_events_job_at").on(t.job,t.at)]);
+
+/** The source transcript stays in Intelligence. CortexDB holds its searchable copy. */
+export const threadHistoryIndex = pgTable("openduet_thread_history_index", {
+  owner: text("owner").notNull(),
+  thread: text("thread").notNull(),
+  sourceAt: timestamp("source_at", { withTimezone: true }),
+  indexedAt: timestamp("indexed_at", { withTimezone: true }),
+  retryAt: timestamp("retry_at", { withTimezone: true }).notNull().defaultNow(),
+  documents: text("documents").array().notNull().default([]),
+  pending: text("pending").array().notNull().default([]),
+}, t => [primaryKey({ columns: [t.owner, t.thread] })]);
+
+/** The reservation exists before the computer is contacted, even if its result never returns. */
+export const workspaceCommandReceipts = pgTable("openduet_workspace_command_receipts", {
+  owner: text("owner").notNull().references(() => users.id, { onDelete: "cascade" }),
+  bot: text("bot").notNull(),
+  key: text("key").notNull(),
+  digest: text("digest").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  result: jsonb("result").$type<RunCommandResult>(),
+}, t => [primaryKey({ columns: [t.owner, t.bot, t.key] })]);

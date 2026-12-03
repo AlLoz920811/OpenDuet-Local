@@ -49,8 +49,11 @@ import {
   channels,
   deploymentPackages,
   intelligenceChannelMappings,
+  workItems,
   users,
 } from "../src/db/schema";
+import { CONVERSATION_FOLDER_KIND, conversationFolder, provisionConversationFolders } from "../src/channels/workspace";
+import { createWorkQueue } from "../src/work/queue";
 import { TEST_POOL, testDatabaseUrl } from "./support/database";
 import { testEnvironment } from "./support/environment";
 
@@ -1189,6 +1192,43 @@ async function channelTableSnapshot() {
 }
 
 describe("channel store integration", () => {
+  test("two new chats on one team provision distinct folders and reopening is idempotent", async () => {
+    const actor = await createPersistentUser();
+    const agentId = await createPersistentAgent({ owner: actor, name: "Equipo / Diseño" });
+    const store = createChannelStore(database, profileStore, createThreadIdentity("workspace-test"), "shared");
+    const first = await store.create(actor, [agentId]);
+    const second = await store.create(actor, [agentId]);
+    createdChannelIds.push(first.id, second.id);
+    const paths = new Set<string>();
+    const ensure = async (bot: string, path: string) => {
+      expect(bot).toBe(agentId);
+      paths.add(path);
+    };
+    try {
+      await store.get(actor, first.id);
+      const queue = createWorkQueue(database);
+      await provisionConversationFolders(queue, "workspace-test", ensure);
+      await provisionConversationFolders(queue, "workspace-test", async () => { throw new Error("Repeated job"); });
+      for (const chat of [first, second]) {
+        const [row] = await database.select({ path: channels.workspaceFolder })
+          .from(channels).where(eq(channels.id, chat.id));
+        const expected = conversationFolder("Equipo / Diseño", chat.id);
+        expect(row?.path).toEqual(expected);
+        expect(expected).toStartWith("Equipo Diseño--");
+        expect(paths.has(expected)).toBe(true);
+        const [job] = await database.select().from(workItems).where(and(
+          eq(workItems.kind, CONVERSATION_FOLDER_KIND), eq(workItems.key, chat.id + ":" + agentId)));
+        expect(job?.attempts).toBe(1);
+        expect(job?.finishedAt).toBeInstanceOf(Date);
+      }
+      expect(paths.size).toBe(2);
+    } finally {
+      for (const chat of [first, second])
+        await database.delete(workItems).where(and(eq(workItems.kind, CONVERSATION_FOLDER_KIND),
+          eq(workItems.key, chat.id + ":" + agentId)));
+    }
+  });
+
   test("reads the creator's persisted channel exactly", async () => {
     const actor = await createPersistentUser();
     const agentId = await createPersistentAgent({

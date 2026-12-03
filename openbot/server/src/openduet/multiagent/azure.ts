@@ -27,7 +27,9 @@ export function assignedAzureSkills(skills: AzureSkill[]): AzureSkill[] {
   return skills.filter(
     ({ slug, title }) =>
       slug.startsWith("codex-") &&
-      (title.startsWith("azure-") ||
+      (slug === "codex-azure-cli-operations" ||
+        slug === "codex-aws-cli-operations" ||
+        title.startsWith("azure-") ||
         title.startsWith("entra-") ||
         relatedSkills.has(title)),
   );

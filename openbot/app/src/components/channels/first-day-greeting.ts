@@ -53,3 +53,7 @@ export function firstDayPlan(request: string | null): string {
     ? FIRST_DAY_PLAN_WITHOUT_MAIL
     : FIRST_DAY_PLAN;
 }
+
+export function withoutFirstDayHeading(text: string): string {
+  return text.replace(/^\s*(?:#{1,6}[ \t]+)?(?:\*\*|__)?saludo inicial en espa[ñn]ol[ \t]*:?(?:\*\*|__)?[ \t]*:?[ \t]*(?:\r?\n\s*|$)/i, "");
+}

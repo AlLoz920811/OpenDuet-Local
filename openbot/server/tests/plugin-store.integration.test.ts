@@ -48,6 +48,7 @@ import {
   useComposioClient,
 } from "../src/plugins/composio";
 import { redirectUriFor } from "../src/plugins/oauth";
+import { createStoreContext } from "../src/plugins/plugin-store/context";
 import type { AccountRef } from "../src/plugins/shared-accounts";
 import {
   type AccessToken,
@@ -1339,7 +1340,7 @@ describe("refresh token rotation", () => {
     },
   };
 
-  const rotationStore = createPluginStore({
+  const rotationOptions = {
     brokerProvider: "composio",
     database,
     auditStore: createAuditStore(database),
@@ -1359,7 +1360,8 @@ describe("refresh token rotation", () => {
       exchanges.push({ received: refreshToken, returned: minted.refreshToken });
       return minted;
     },
-  });
+  } satisfies Parameters<typeof createPluginStore>[0];
+  const rotationStore = createPluginStore(rotationOptions);
 
   /**
    * A second replica of this deployment, over the same database.
@@ -1626,6 +1628,28 @@ describe("refresh token rotation", () => {
     const drive = servers.find((server) => server.id === serverId);
     expect(notion?.dynamicClient).toBe(true);
     expect(drive?.dynamicClient).toBe(false);
+  });
+
+  test("a scoped access token survives its own refresh rotation but not revocation", async () => {
+    await connect();
+    mint = async (refreshToken) => ({
+      accessToken: "access-for-" + refreshToken,
+      refreshToken: refreshToken === "rt-1" ? "rt-2" : "rt-3",
+      expiresInSeconds: 60,
+    });
+    const context = createStoreContext(rotationOptions);
+    const entry = catalogueEntry(rotationServerId)!;
+    const [row] = await database.select().from(mcpServers).where(eq(mcpServers.id, rotationServerId));
+    const access = accessFor(row!, entry);
+    const tokenFor = (scope: string) =>
+      context.connectionTokenFor(row!, entry, rotationUserId, access, undefined, scope);
+    expect(await tokenFor("first")).toEqual({ token: "access-for-rt-1" });
+    expect(await tokenFor("first")).toEqual({ token: "access-for-rt-1" });
+    expect(exchanges.map(exchange => exchange.received)).toEqual(["rt-1"]);
+    expect(await tokenFor("second")).toEqual({ token: "access-for-rt-2" });
+    await vault.revoke((await connectionCredential())!);
+    await expect(tokenFor("second")).rejects.toThrow("access was withdrawn");
+    expect(exchanges.map(exchange => exchange.received)).toEqual(["rt-1", "rt-2"]);
   });
 
   test("the token the vendor rotated to is the one the next call presents", async () => {

@@ -101,7 +101,7 @@ test("table sorts numeric cells in both directions with accessible headers", asy
 });
 test("empty tables stay explicit and mismatched cells are refused", () => {
   const view = render(<DataTable {...TABLE} rows={[]} />);
-  expect(view.getByText("No rows to show.")).toBeTruthy();
+  expect(view.getByText("No hay filas que mostrar.")).toBeTruthy();
   expect(view.getAllByRole("columnheader")).toHaveLength(2);
   expect(
     DataTableProps.safeParse({ ...TABLE, rows: [{ cells: ["Only one"] }] })
@@ -124,7 +124,7 @@ test("required and typed fields keep the form pending until corrected", async ()
       }}
     />,
   );
-  await user.click(view.getByRole("button", { name: "Submit answers" }));
+  await user.click(view.getByRole("button", { name: "Presentar respuestas" }));
   expect(view.getAllByRole("alert")).toHaveLength(4);
   expect(document.activeElement).toBe(
     view.getByRole("textbox", { name: "Team" }),
@@ -137,7 +137,7 @@ test("required and typed fields keep the form pending until corrected", async ()
   await user.type(view.getByRole("textbox", { name: "Work email" }), "invalid");
   await user.clear(view.getByRole("spinbutton", { name: "Seats" }));
   await user.type(view.getByRole("spinbutton", { name: "Seats" }), "21");
-  await user.click(view.getByRole("button", { name: "Submit answers" }));
+  await user.click(view.getByRole("button", { name: "Presentar respuestas" }));
   expect(view.getByText("Enter a valid email address.")).toBeTruthy();
   expect(view.getByText("Enter 20 or less.")).toBeTruthy();
   expect(answers).toEqual([]);
@@ -148,8 +148,8 @@ test("required and typed fields keep the form pending until corrected", async ()
   );
   await user.clear(view.getByRole("spinbutton", { name: "Seats" }));
   await user.type(view.getByRole("spinbutton", { name: "Seats" }), "3");
-  await user.click(view.getByRole("button", { name: "Submit answers" }));
-  await waitFor(() => expect(view.getByText("Submitted")).toBeTruthy());
+  await user.click(view.getByRole("button", { name: "Presentar respuestas" }));
+  await waitFor(() => expect(view.getByText("Presentado")).toBeTruthy());
   expect(answers).toEqual([
     {
       status: "submitted",
@@ -162,7 +162,7 @@ test("required and typed fields keep the form pending until corrected", async ()
     },
   ]);
   expect(view.queryByRole("form")).toBeNull();
-  expect(view.getByText("Not provided")).toBeTruthy();
+  expect(view.getByText("No se proporcionó")).toBeTruthy();
 });
 test("a failed answer preserves values and retries without duplicate submissions", async () => {
   let attempts = 0;
@@ -181,25 +181,25 @@ test("a failed answer preserves values and retries without duplicate submissions
     />,
   );
   await fillForm(view);
-  await user.click(view.getByRole("button", { name: "Submit answers" }));
+  await user.click(view.getByRole("button", { name: "Presentar respuestas" }));
   await waitFor(() =>
     expect(view.getByRole("alert").textContent).toContain(
-      "Couldn't send your answers",
+      "No pude enviar sus respuestas",
     ),
   );
   const team = view.getByRole("textbox", { name: "Team" });
   expect(team instanceof HTMLInputElement).toBe(true);
   if (team instanceof HTMLInputElement) expect(team.value).toBe("  Design  ");
-  await user.click(view.getByRole("button", { name: "Submit answers" }));
+  await user.click(view.getByRole("button", { name: "Presentar respuestas" }));
   fireEvent.submit(view.getByRole("form"));
   expect(attempts).toBe(2);
   expect(
-    view.getByRole("button", { name: "Sending…" }).hasAttribute("disabled"),
+    view.getByRole("button", { name: "Enviando…" }).hasAttribute("disabled"),
   ).toBe(true);
   await act(async () => {
     release?.();
   });
-  await waitFor(() => expect(view.getByText("Submitted")).toBeTruthy());
+  await waitFor(() => expect(view.getByText("Presentado")).toBeTruthy());
   expect(view.queryByRole("button")).toBeNull();
 });
 test("completed SDK results show saved values and never offer another submission", () => {
@@ -226,7 +226,7 @@ test("completed SDK results show saved values and never offer another submission
   view.rerender(
     <FormCard status="complete" args={FORM} result="unreadable result" />,
   );
-  expect(view.getByText(/saved answers are unavailable/)).toBeTruthy();
+  expect(view.getByText(/respuestas salvadas no están disponibles/)).toBeTruthy();
   expect(view.queryByRole("button")).toBeNull();
 });
 test("streaming or malformed form specifications expose no active fields", () => {
@@ -249,7 +249,7 @@ test("streaming or malformed form specifications expose no active fields", () =>
   view.rerender(<FormCard status="executing" args={FORM} />);
   expect(
     view
-      .getByRole("button", { name: "Submit answers" })
+      .getByRole("button", { name: "Presentar respuestas" })
       .hasAttribute("disabled"),
   ).toBe(true);
 });
@@ -278,7 +278,7 @@ test("invalid form arguments release the suspended run once so the Bot can repai
   expect(answers[0]).toEqual({
     status: "invalid",
     message:
-      "The form could not be displayed because its questions were invalid. Send a corrected form with unique field IDs, valid types, and options for each select field.",
+      "El formulario no se puede mostrar porque sus preguntas son inválidas. Envíe un formulario corregido con identificadores de campo únicos, tipos válidos y opciones para cada campo selecto.",
   });
   expect(view.queryByRole("form")).toBeNull();
   view.rerender(card);

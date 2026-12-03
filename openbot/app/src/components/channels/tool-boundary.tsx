@@ -1,4 +1,6 @@
 import { Component, type ReactNode } from "react";
+import { HideToolReceipt } from "./tool-line";
+import { ToolInvocation } from "./tool-invocation";
 
 /**
  * A component that throws must not take the conversation with it.
@@ -28,14 +30,12 @@ export class ToolRenderBoundary extends Component<
 
   render() {
     if (this.state.failed) {
-      return (
-        <p className="my-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          No podía mostrar{" "}
-          <span className="font-medium">{this.props.name}</span>. Puedes seguir
-          usando el resto de la conversación.
-        </p>
-      );
+      return <ToolInvocation name={this.props.name} state="failed" />;
     }
-    return this.props.children;
+    return (
+      <HideToolReceipt.Provider value>
+        {this.props.children}
+      </HideToolReceipt.Provider>
+    );
   }
 }

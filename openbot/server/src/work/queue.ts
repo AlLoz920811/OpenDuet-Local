@@ -19,6 +19,7 @@ import { and, eq, gt, gte, isNull, like, lt, or, sql } from "drizzle-orm";
 import postgres from "postgres";
 import type { Database } from "../db/client";
 import {
+  approvalRequests,
   intelligenceChannelMappings,
   openduetTasks,
   workItems,
@@ -292,6 +293,10 @@ export function createWorkQueue(database: Database): WorkQueue {
         (kind === "proactive.task" || kind === "person.response");
       const serialKey = (alias: "due" | "other") => {
         const payload = sql`${sql.identifier(alias)}.payload`;
+        if (kind === "approval.resume" && serialBy === "threadId") {
+          // Decisions queued before threadId was included still share their conversation lock.
+          return sql`coalesce(${payload}->>'threadId', (select ${approvalRequests.action}->>'threadId' from ${approvalRequests} where ${approvalRequests.id} = ${sql.identifier(alias)}.key))`;
+        }
         return taskOrder
           ? sql`case when ${sql.identifier(alias)}.kind = 'person.response' then (
               select task.id from ${openduetTasks} as task

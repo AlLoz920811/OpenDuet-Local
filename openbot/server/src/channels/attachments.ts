@@ -827,7 +827,7 @@ export function createChannelAttachmentRoutes(
       );
     }
 
-    if (kind === "image" && bytes.byteLength > MAX_IMAGE_BYTES) {
+    if ((kind === "image" || kind === "media") && bytes.byteLength > MAX_IMAGE_BYTES) {
       return context.json(
         {
           error: `'${name}' is larger than the ${megabytes(

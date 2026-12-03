@@ -1,6 +1,7 @@
+import { isTenantBot } from "@/lib/agents/primary-bot";
 import { IconPlus } from "@tabler/icons-react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { ChannelChat } from "@/components/channels/channel-chat";
 import { ComputerChatControls } from "@/components/computer/computer-controls";
 import { ComputerViewPanel } from "@/components/computer/computer-panel";
@@ -20,7 +21,7 @@ import { useBotThread } from "@/lib/copilot/bot-thread";
 import { searchTextEntry } from "@/lib/search-text";
 
 export const Route = createFileRoute("/_authed/_app/bot")({
-  component: RouteComponent,
+  component: BotEntry,
   /*
    * `?agent=` is read as text whatever the router parsed it into (`searchText`), because search
    * values are JSON-parsed and a Bot id made of digits would otherwise arrive as a number and open
@@ -73,6 +74,15 @@ async function loadExplicitBot(agentId: string): Promise<BotDetailLookup> {
   if (!isAgentEnvelope(body))
     throw new Error("No se pudo cargar este asistente.");
   return { bot: body.agent, status: "found" };
+}
+
+function BotEntry() {
+  const { agent, watch } = Route.useSearch();
+  const { data: agents } = useQuery(agentListQueryOptions());
+  if (!agent && !watch && agents?.some((profile) => isTenantBot(profile.id))) {
+    return <Navigate to="/" replace />;
+  }
+  return <RouteComponent />;
 }
 
 function RouteComponent() {

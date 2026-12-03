@@ -60,6 +60,7 @@ import {
 
 export const PROACTIVE_RUN_KIND = "proactive.run";
 export const PROACTIVE_TASK_KIND = "proactive.task";
+export const CHAT_JOB_KIND = "openduet.chat-job";
 
 /** The transcript identity of one execution, shared with readers of its completed work item. */
 export function taskExecutionId(input: {
@@ -826,6 +827,10 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
     }
   }
 
+  async function drainChatJob() {
+    return drain(CHAT_JOB_KIND, runTask, {leaseMs:TASK_LEASE_MS,serialBy:"taskId",deferBusy:true,maxAttempts:TASK_RUNS,retryMs:TASK_RETRY_MS});
+  }
+
   /** One queued task's turn, run up to `TASK_RUNS` times, the retry kicked off after its wait. */
   function drainTask() {
     const retryMs = deps.taskRetryMs ?? TASK_RETRY_MS;
@@ -954,6 +959,7 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
   }
 
   return {
+    startChatJob() { track(drainChatJob()); },
     /** Runs a first-day greeting queued just now, rather than at the next sweep. */
     startFirstDay: () => startOpening(FIRST_DAY_KIND),
     /** Runs a morning brief queued just now, rather than at the next sweep. */
@@ -1237,6 +1243,7 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
           await run(settingId, runId, signal);
         }),
         drainTask(),
+        drainChatJob(),
         drainOpening(FIRST_DAY_KIND),
         drainOpening(MORNING_BRIEF_KIND),
       ]);

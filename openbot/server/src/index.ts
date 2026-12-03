@@ -9,6 +9,10 @@ import { COMPUTER_GUIDANCE } from "@openbot/shared/bot-prompt";
 import { LISTEN_HOST_VARIABLE } from "@openbot/shared/listen-host";
 import { workOwner } from "@openbot/shared/work-owner";
 import { createTurnRunner } from "@openbot/toolkit/run-turn";
+import { configureBlenderExports } from "./plugins/blender-local";
+import { createBlenderJobs } from "./plugins/blender-jobs";
+import { exportJobId } from "./plugins/blender-export";
+import { QuickChatAgent } from "./agents/quick-chat";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { createActivityStore } from "./activity/activity";
@@ -57,6 +61,7 @@ import {
   type PersonQuestion,
   questionConversationBot,
 } from "./approvals/questions";
+import { startApprovalWorkers } from "./approvals/resume-workers";
 import { createApprovalResumeTick } from "./approvals/resume-sweep";
 import { createApprovalStore } from "./approvals/store";
 import { ApprovalRefusedError } from "./approvals/types";
@@ -108,7 +113,9 @@ import { createChannelTitler } from "./channels/titler";
 import { headlessComponentCatalog } from "./components/headless";
 import { createSandboxedStore } from "./components/sandboxed";
 import { createComponentStore } from "./components/store";
+import { provisionConversationFolders } from "./channels/workspace";
 import { createComputerGateway } from "./computer/gateway";
+import { createCommandReceipts } from "./computer/command-receipts";
 import { createHeadlessComputerTools } from "./computer/headless-tools";
 import { createPageFrameStore } from "./computer/page-frames";
 import { startPolicyListener } from "./computer/policy-listener";
@@ -143,6 +150,9 @@ import {
   channelMemberships,
   channels,
   intelligenceChannelMappings,
+  mcpServers,
+  pluginGrants,
+  skills as registeredSkills,
 } from "./db/schema";
 import { createDeliveryRouter, DELIVERY_WORK_KINDS } from "./delivery/router";
 import {
@@ -161,6 +171,7 @@ import {
 import { hostAccessTools } from "./host-access/tools";
 import { startHttpServer } from "./http-server";
 import { githubCallbackRoutes } from "./identity/github-callback";
+import { createGithubRepositories, githubPrivateRepositoriesTool, githubPrivateRepositoriesToolName } from "./identity/github-repositories";
 import { retireIdentityLinks, retireOwnedAccounts } from "./identity/retire";
 import { slackCodeRedeemer } from "./identity/slack-redeem";
 import { createIdentityStore } from "./identity/store";
@@ -186,7 +197,9 @@ import { createLearningSettingsStore } from "./learning/settings";
 import { createMemoryDefaults } from "./memory/defaults";
 import { createMemoryIngestion } from "./memory/ingestion";
 import { createIntelligenceMemory } from "./memory/intelligence";
-import { createCortexDbPilot } from "./memory/cortexdb-pilot";
+import { createCortexDbMemory } from "./memory/cortexdb-pilot";
+import { createThreadHistoryIndex } from "./memory/thread-history-index";
+import { projectMemorySkill, projectMemoryWriteRef } from "./memory/cortexdb-skill";
 import { createMemoryStore } from "./memory/store";
 import type { LoadPersonalMemory } from "./memory/tools";
 import { memoryTools } from "./memory/tools";
@@ -204,16 +217,27 @@ import {
   primaryBotIdOf,
 } from "./openduet/setup";
 import { specialistConfig } from "./openduet/specialists";
+import { bedrockConnection, geospatialBedrockConnection } from "./openduet/orchestration-models";
+import { gemini4AgentModels, gemini4Enabled } from "./openduet/multiagent/contracts";
+import { createSavedLinkIndex } from "./openduet/saved-link-index";
 import { createMultiAgentRuntime } from "./openduet/multiagent/runtime";
 import { assignedAzureSkills, createAzureTools } from "./openduet/multiagent/azure";
+import { createTerraformTools } from "./openduet/multiagent/terraform";
+import { createAwsToolkitTools } from "./openduet/multiagent/aws-toolkit";
+import { startAwsSkillSync } from "./openduet/multiagent/aws-skill-sync";
 import { createAzureGroupTestTool, createAzureTestEvidenceTool } from "./openduet/multiagent/azure-group-test";
 import { roleAllowsTool, connectorForSpecialist } from "./openduet/multiagent/runners";
-import { assignedMotionSkills, isMotionRole } from "./openduet/multiagent/motion";
+import { apolloLookupRef, isScoutRole } from "./openduet/multiagent/scout";
+import { assignedMotionSkills, isMotionRole, motionPrivateMediaAllows } from "./openduet/multiagent/motion";
+import { isCreativeImageTask } from "./openduet/multiagent/creative-image-plan";
 import { createTaskReplyContext } from "./openduet/task-reply-context";
 import {
   createTaskReportReader,
   intelligenceHistory,
 } from "./openduet/task-report";
+import { creativePrivateTools } from "./openduet/multiagent/private-animation";
+import { createChatJobs } from "./openduet/chat-jobs";
+import { managementSkillSlug } from "@openbot/shared/chat-job-management";
 import { createTaskStore } from "./openduet/task-store";
 import { createTaskThreads, createTaskTurn } from "./openduet/task-threads";
 import type { TaskStarter } from "./openduet/tasks";
@@ -302,7 +326,7 @@ import { createUserPreferencesStore } from "./user-preferences";
 import { createVoiceSessionStore } from "./voice/sessions";
 import { createVoiceSummarizer } from "./voice/summary";
 import { repeatAfterEach } from "./work/loop";
-import { createWorkQueue, type WorkOfferedListener } from "./work/queue";
+import { createWorkQueue, startWorkOfferedListener, type WorkOfferedListener } from "./work/queue";
 
 /**
  * Who is asking, for a CopilotKit request.
@@ -441,6 +465,15 @@ await initializeDevActorUser(database, config.singleUser);
 // key belongs here rather than on the agent row. See agents/auth-header.ts.
 const credentialStore = createCredentialStore(database);
 const identityStore = createIdentityStore(database, credentialStore);
+const githubRepositories = config.githubApp && config.publicUrl
+  ? createGithubRepositories({
+      database,
+      identity: identityStore,
+      credentials: credentialStore,
+      encryptionKey: config.keyEncryptionKey,
+      app: config.githubApp,
+    })
+  : undefined;
 const agentVault = {
   store: credentialStore,
   reader: credentialStore,
@@ -461,6 +494,8 @@ const baseChannelStore = createChannelStore(
   database,
   agentProfileStore,
   threadIdentity,
+  config.computer ? (config.computer.provider === "shared" ? "shared" : "per-bot") : undefined,
+  !config.singleUser,
 );
 /**
  * A person spoke in one of their conversations. Bound once memory defaults exist (memory/defaults.ts):
@@ -479,12 +514,15 @@ let conversationSaid:
       activity: { text: string; agentId: string | null; at: Date },
     ) => void)
   | undefined;
+let savedLinkIndex: ReturnType<typeof createSavedLinkIndex> | undefined;
 const channelStore: ChannelStore = {
   ...baseChannelStore,
   async recordActivity(actor, channelId, activity, source) {
     await baseChannelStore.recordActivity(actor, channelId, activity, source);
     if (activity.agentId === null) personSpoke?.(actor.id, channelId);
     if (!source) conversationSaid?.(actor.id, channelId, activity);
+    if (activity.agentId)
+      void savedLinkIndex?.note(actor, activity.agentId, channelId, activity.text).catch(() => {});
   },
 };
 const channelEvents = createChannelEventHub();
@@ -683,6 +721,17 @@ const channelSourceForRun = async (run: Pick<RunAssertion, "actorId" | "botId" |
   );
 };
 
+async function privateGithubConversation(ownerId: string, botId: string, threadId: string) {
+  if (config.singleUser) return true;
+  const source = await channelSourceForRun({ actorId: ownerId, botId, threadId, handoff: undefined });
+  if (!source) return false;
+  const [otherPerson] = await database.select({ id: channelMemberships.userId })
+    .from(channelMemberships)
+    .where(and(eq(channelMemberships.channelId, source.channelId), ne(channelMemberships.userId, ownerId)))
+    .limit(1);
+  return !otherPerson;
+}
+
 /*
  * A run's source conversation: a channel's own thread, or a Bot's thread in a group conversation.
  * The group lookup applies the same live-membership and own-Bot checks. See channels/group.ts.
@@ -715,10 +764,23 @@ const storedApprovals = createApprovalStore(database);
 normalizeModelBaseUrls();
 const specialists =
   tenantPackage.tenantId === "openduet"
-    ? specialistConfig(process.env)
+    ? specialistConfig(process.env, gemini4Enabled)
     : undefined;
 const runtimeModel =
   specialists?.model ?? runtimeModelForEnvironment(tenantPackage.model);
+const usBedrock = specialists ? geospatialBedrockConnection(process.env) : undefined;
+const orchestrationBackups = specialists
+  ? {
+      foundryKey: specialists.key,
+      ...bedrockConnection(process.env),
+      geospatialBedrock: gemini4Enabled ? usBedrock?.bedrock : undefined,
+      geospatialBedrockModels: gemini4Enabled ? usBedrock?.geospatialBedrockModels : undefined,
+      motionBedrock: usBedrock?.bedrock,
+    }
+  : undefined;
+const chatModel = specialists
+  ? { ...runtimeModel, orchestrationBackups, ...(gemini4Enabled && { vertex: { project: specialists.project, ...gemini4AgentModels.orchestrator } }) }
+  : runtimeModel;
 const { registerUsageModel } = await import("./openduet/model-catalog");
 registerUsageModel({
   provider: tenantPackage.model.provider,
@@ -731,6 +793,20 @@ registerUsageModel({
   role: "Modelo principal",
   sourceId: "server",
 });
+if (orchestrationBackups?.bedrockRegionalModel)
+  registerUsageModel({
+    provider: "bedrock",
+    model: orchestrationBackups.bedrockRegionalModel,
+    role: "Respaldo regional de Bedrock",
+    sourceId: "server",
+  });
+if (orchestrationBackups?.orchestratorBedrock)
+  registerUsageModel({
+    provider: "bedrock",
+    model: orchestrationBackups.orchestratorBedrock.model,
+    role: "Orquestador: respaldo Bedrock US",
+    sourceId: "server",
+  });
 if (config.managedAgent && process.env.BOT_MODEL?.trim()) {
   const { providerSpec } = await import("@openbot/shared/model-providers");
   const selected = providerSpec(process.env.BOT_PROVIDER);
@@ -778,7 +854,7 @@ const resolveRuntimeModelApiKey = async () =>
  * on every call, so a credential rotated a moment ago is used by the next run.
  */
 const chooseSkills = createModelCompleter({
-  model: runtimeModel,
+  model: chatModel,
   resolveApiKey: resolveRuntimeModelApiKey,
 });
 
@@ -818,7 +894,7 @@ const approvalComputerTools = async (
   if (!profile)
     throw new ApprovalRefusedError("That Bot is no longer available to you.");
   // A Team Bot's teammate uses the Bot, not its owner's signed-in computer.
-  return computerGateway && canUseComputer(profile, actor)
+  return computerGateway && canUseComputer(profile, actor, !config.singleUser)
     ? createHeadlessComputerTools({
         gateway: computerGateway,
         botId: agentId,
@@ -860,6 +936,7 @@ const computerGateway = computerProvider
       provider: computerProvider,
       auditStore: bootAuditStore,
       approvalGate: approvalService.gate,
+      commandReceipts: createCommandReceipts(database),
       policy: () => policyStore.get(),
       // In Postgres, so the ref a click carries resolves against the snapshot that produced it even
       // when the snapshot was taken by another server. A Map here would be blank on every replica
@@ -1034,6 +1111,7 @@ if (providerConfiguration.kind === "ambiguous") {
   );
 }
 const sharedUseStore = createSharedUseStore(database, brokerProvider);
+const awsSkillSync = startAwsSkillSync(database);
 
 const pluginStore = createPluginStore({
   database,
@@ -1312,7 +1390,7 @@ const stallGuard = createStallGuard({
 
 const intentRouter = createIntentRouter({
   complete: createModelCompleter({
-    model: runtimeModel,
+    model: chatModel,
     resolveApiKey: () =>
       resolveModelApiKey({
         encryptionKey: config.keyEncryptionKey,
@@ -1438,9 +1516,22 @@ const memoryDefaults = createMemoryDefaults({
     teamBots.publishedByAnother(ownerUserId, agentId),
 });
 personSpoke = memoryDefaults.personSpoke;
-const cortexDbPilot = createCortexDbPilot(process.env);
+const cortexDbMemory = createCortexDbMemory(process.env);
+const threadHistory = cortexDbMemory?.history && createThreadHistoryIndex(
+  database, cortexDbMemory.history,
+  (threadId, userId) => routineIntelligence.getThreadMessages({ threadId, userId }),
+);
+const threadHistorySweep = threadHistory && repeatAfterEach(() => threadHistory.sweep().catch(() => {
+  console.warn({ type: "cortexdb-thread-index-sweep-failed" });
+}), 3_000);
+async function projectMemoryToolsForActor(actorId: string, botId: string, initiator: AuditInitiator) {
+  if (initiator.kind !== "person" || !cortexDbMemory?.hasProjectSkill(actorId, botId)) return [];
+  const skills = await grantedSkills({ store: pluginStore, botId });
+  if (!skills.some(skill => skill.slug === projectMemorySkill)) return [];
+  return cortexDbMemory.skillTools(actorId, botId, approvalService.gate);
+}
 const loadPersonalMemoryForActor = (ownerUserId: string): LoadPersonalMemory => {
-  const loadProjectContext = cortexDbPilot?.(ownerUserId);
+  const loadProjectContext = cortexDbMemory?.forActor(ownerUserId);
   return async (botId, input) => {
     // Apps connected since this Bot's last turn become its memory sources. Never waits.
     memoryDefaults.botTurn(ownerUserId, botId);
@@ -1496,10 +1587,16 @@ const wakeUpStore = createWakeUpStore(database, { auditStore: bootAuditStore });
 
 /**
  * OpenDuet's own tools: the morning brief, read through the plugin store as the person, reply chips,
- * the pages it makes and the tasks it starts. See openduet/wiring.ts.
+ * historical page reads and the tasks it starts. See openduet/wiring.ts.
  */
 const openDuetPages = createPageStore(database);
 const openDuetTasks = createTaskStore(database);
+const chatJobs = createChatJobs(database, channelStore, openDuetTasks, () => proactiveEngine.startChatJob(),
+  async bot => (await database.select({ref: pluginGrants.ref}).from(pluginGrants)
+    .innerJoin(registeredSkills, eq(registeredSkills.slug, pluginGrants.ref))
+    .where(and(eq(pluginGrants.agentId, bot), eq(pluginGrants.kind, "skill"),
+      eq(pluginGrants.ref, managementSkillSlug))).limit(1)).length > 0,
+  event => enterpriseControls()?.exporter?.emit(event));
 // Read when a task starts, long after the engine below is made.
 const openDuetStartTask: TaskStarter = ({ ownerUserId, agentId, task }) =>
   proactiveEngine.startAsked(ownerUserId, agentId, task);
@@ -1531,9 +1628,10 @@ const openDuetIntake = createTaskIntake({
 });
 
 const loadToolsForActor =
-  (actorId: string, initiator: AuditInitiator = PERSON_INITIATOR) =>
+  (actorId: string, initiator: AuditInitiator = PERSON_INITIATOR, creativeSpecialists = false) =>
   async (botId: string) => [
     ...openDuetTools(actorId, botId, initiator),
+    ...(await projectMemoryToolsForActor(actorId, botId, initiator)),
     ...wakeUpTools({
       store: wakeUpStore,
       ownerUserId: actorId,
@@ -1563,6 +1661,7 @@ const loadToolsForActor =
       botId,
       actorId,
       initiator,
+      includeCreativeSpecialistTools: creativeSpecialists,
       localSchedulingZone: config.singleUser ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined,
       // A Team Bot reaches its owner's accounts, and a teammate's own only with their consent.
       credentialActorFor: teamBots.credentialActorFor(actorId, botId),
@@ -1703,7 +1802,7 @@ const signRunForActor =
  * Let failures reach buildAgents, which reports the missing guidance once and keeps the run usable.
  */
 const loadVendors = async () =>
-  (await pluginStore.listServers()).map((server) => server.id);
+  (await database.select({ id: mcpServers.id }).from(mcpServers).orderBy(mcpServers.title)).map((server) => server.id);
 
 /*
  * How a run's tools are narrowed to the ones it is about.
@@ -1850,7 +1949,7 @@ const routineRunner = createRoutineRunner({
       const profile = await agentProfileStore.get(actor, agentId);
       if (!profile) throw new Error("That Bot is not available to this owner.");
       // A Team Bot's teammate uses the Bot, not its owner's signed-in computer.
-      if (!canUseComputer(profile, actor)) return [];
+      if (!canUseComputer(profile, actor, !config.singleUser)) return [];
       return createHeadlessComputerTools({
         gateway: computerGateway,
         botId: agentId,
@@ -1880,7 +1979,7 @@ const azureSkillsFor = async (ownerId: string, botId: string) => {
   if (!profile || !canUseComputer(profile, actor)) return [];
   return assignedAzureSkills((await pluginStore.listForAgent(botId)).skills);
 };
-const motionSkillsFor = async (ownerId: string, botId: string) => {
+const specialistSkillsFor = async (ownerId: string, botId: string) => {
   const actor = await actorFor(ownerId);
   if (!await agentProfileStore.get(actor, botId)) return [];
   return (await pluginStore.listForAgent(botId)).skills;
@@ -1888,19 +1987,55 @@ const motionSkillsFor = async (ownerId: string, botId: string) => {
 const multiAgentRuntime = specialists
   ? createMultiAgentRuntime({
       database,
+      plugins:pluginStore,
+      approvalGate: approvalService.gate,
       key: specialists.key,
       project: specialists.project,
+      orchestrationBackups,
+      workspaceFolder: async ({ ownerId, threadId }) => (await openDuetChannels.ofThread(ownerId, threadId))?.workspaceFolder,
+      recallProjectMemory: cortexDbMemory?.recallForWorkflow,
       azureSkillsFor,
-      motionSkillsFor,
+      specialistSkillsFor,
       availableToolsFor: async (ownerId, botId) => {
         const computer = await approvalComputerTools(ownerId, botId, PERSON_INITIATOR, { requireExistingApproval: true, reviewMessages: [] });
-        const granted = await loadToolsForActor(ownerId, PERSON_INITIATOR)(botId);
+        const granted = await loadToolsForActor(ownerId, PERSON_INITIATOR, true)(botId);
         const actor = await actorFor(ownerId);
         const profile = await agentProfileStore.get(actor, botId);
-        const azure = profile && canUseComputer(profile, actor) ? createAzureTools({ ownerId, skills: async () => assignedMotionSkills("publicador", await motionSkillsFor(ownerId, botId)) }) : [];
-        return [...computer.map(tool => ({ name: tool.definition.name })), ...azure.map(tool => ({ name: tool.definition.name })), ...granted.map(tool => ({ name: tool.name, ref: tool.ref }))];
+        const azure = profile && canUseComputer(profile, actor) ? createAzureTools({ ownerId, skills: async () => assignedMotionSkills("publicador", await specialistSkillsFor(ownerId, botId)) }) : [];
+        const privateRefs = ["higgsfield/media_upload", "higgsfield/media_confirm"];
+        const mediaGrants = (await pluginStore.listForAgent(botId)).tools.filter(t => privateRefs.includes(t.ref));
+        const privateTools = mediaGrants.length === 2 ? mediaGrants.map(t => ({name:t.toolName,ref:t.ref})) : [];
+        const github = profile && botId === "openduet" && await githubRepositories?.connected(ownerId)
+          ? [{ name: githubPrivateRepositoriesToolName }]
+          : [];
+        return [...github, ...privateTools, ...computer.map(tool => ({ name: tool.definition.name })), ...azure.map(tool => ({ name: tool.definition.name })), ...granted.map(tool => ({ name: tool.name, ref: tool.ref }))];
       },
-      toolsFor: async (scope, task, context, nested) => {
+      toolsFor: async (scope, task, context, nested, workflowId) => {
+        if (isScoutRole(task.role)) {
+          if (task.role !== "scout_prospector" || context.initiator.kind !== "person") return [];
+          const [granted, readOnly] = await Promise.all([
+            grantedTools({
+              store: pluginStore, botId: scope.botId, actorId: scope.ownerId,
+              initiator: context.initiator, onlyMcpRefs: [apolloLookupRef],
+              credentialActorFor: teamBots.credentialActorFor(scope.ownerId, scope.botId),
+            }),
+            proactiveReadOnlyRefs(),
+          ]);
+          return granted
+            .filter(tool => roleAllowsTool(task.role, tool.name, readOnly.has(tool.ref), tool.ref, context.initiator.kind))
+            .map(tool => connectorForSpecialist(tool, nested, true));
+        }
+        if (context.initiator.kind === "person" && isCreativeImageTask(task) &&
+            task.requiredTools?.length === 2 && task.requiredTools.includes("mcp__higgsfield__job_status")) {
+          const [granted, readOnly] = await Promise.all([
+            grantedTools({store: pluginStore, botId: scope.botId, actorId: scope.ownerId, initiator: context.initiator,
+              onlyMcpRefs: ["higgsfield/generate_image", "higgsfield/job_status"],
+              credentialActorFor: teamBots.credentialActorFor(scope.ownerId, scope.botId)}),
+            proactiveReadOnlyRefs(),
+          ]);
+          return granted.filter(tool => roleAllowsTool(task.role, tool.name, readOnly.has(tool.ref), tool.ref, context.initiator.kind))
+            .map(tool => connectorForSpecialist(tool, nested, readOnly.has(tool.ref)));
+        }
         const computer = task.role === "geospatial" ? [] : await approvalComputerTools(
           scope.ownerId, scope.botId, context.initiator,
           {
@@ -1909,6 +2044,12 @@ const multiAgentRuntime = specialists
           },
         );
         const tools = computer.filter(tool => roleAllowsTool(task.role, tool.definition.name));
+        if (task.role === "developer" && scope.botId === "openduet" &&
+            context.initiator.kind === "person" && githubRepositories &&
+            await privateGithubConversation(scope.ownerId, scope.botId, scope.threadId) &&
+            await githubRepositories.connected(scope.ownerId)) {
+          tools.push(githubPrivateRepositoriesTool(githubRepositories, scope.ownerId));
+        }
         if (task.role === "azure" || task.role === "publicador") {
           const actor = await actorFor(scope.ownerId);
           const profile = await agentProfileStore.get(actor, scope.botId);
@@ -1916,17 +2057,25 @@ const multiAgentRuntime = specialists
             tools.push(...createAzureTools({
               ownerId: scope.ownerId,
               skills: () => task.role === "publicador"
-                ? motionSkillsFor(scope.ownerId, scope.botId).then(skills => assignedMotionSkills("publicador", skills))
+                ? specialistSkillsFor(scope.ownerId, scope.botId).then(skills => assignedMotionSkills("publicador", skills))
                 : azureSkillsFor(scope.ownerId, scope.botId),
             }).filter(tool => roleAllowsTool(task.role, tool.definition.name)));
+            if (task.role === "azure" && context.initiator.kind === "person") {
+              tools.push(...createTerraformTools(scope, nested, approvalService.gate));
+              tools.push(...createAwsToolkitTools(scope, () => specialistSkillsFor(scope.ownerId, scope.botId)));
+            }
             if (task.role === "azure" && process.env.OPENDUET_AZURE_GROUP_TEST_FILE) {
               tools.push(createAzureGroupTestTool(scope), createAzureTestEvidenceTool(scope));
             }
           }
         }
+        if (isMotionRole(task.role) && motionPrivateMediaAllows(task.role) && context.initiator.kind === "person") {
+          tools.push(...await creativePrivateTools(database, pluginStore, scope, nested, task, workflowId));
+        }
         if (task.role === "productivity" || task.role === "geospatial" || task.role === "operator" || task.role === "visual" || isMotionRole(task.role)) {
           const readOnly = await proactiveReadOnlyRefs();
-          const granted = await loadToolsForActor(scope.ownerId, context.initiator)(scope.botId);
+          const granted = await loadToolsForActor(scope.ownerId, context.initiator,
+            isMotionRole(task.role) && context.initiator.kind === "person")(scope.botId);
           for (const tool of granted.filter(tool => roleAllowsTool(task.role, tool.name, readOnly.has(tool.ref), tool.ref, context.initiator.kind))) {
             tools.push(connectorForSpecialist(tool, nested, readOnly.has(tool.ref)));
           }
@@ -1935,9 +2084,15 @@ const multiAgentRuntime = specialists
       },
     })
   : undefined;
+if (tenantPackage.tenantId === "openduet")
+  savedLinkIndex = createSavedLinkIndex({
+    database,
+    channels: channelStore,
+    history: (threadId, userId) => routineIntelligence.getThreadMessages({ threadId, userId }),
+  });
 const baseAgentResolver = createActorAgentResolver({
   loadAgents: loadAgentsForActor,
-  model: runtimeModel,
+  model: chatModel,
   resolveModelApiKey: resolveRuntimeModelApiKey,
   stallGuard,
   loadToolsForActor: (actorId, initiator) =>
@@ -1987,6 +2142,20 @@ const baseAgentResolver = createActorAgentResolver({
     return copilotRuntime.learning?.acquire;
   },
   loadPersonalMemoryForActor,
+  projectMemoryForActor: (actorId) => cortexDbMemory && {
+    ...cortexDbMemory.projectMemoryForActor(actorId),
+    history: threadHistory?.forActor(actorId),
+  },
+  recallSavedLinkForActor: (actor) => savedLinkIndex?.forActor(actor),
+  readChatReceiptForActor: actor => async (botId, threadId, callId, signal) => {
+    signal?.throwIfAborted();
+    if (!await channelSourceForRun({ actorId: actor.id, botId, threadId })) return;
+    const { messages } = await routineIntelligence.getThreadMessages({ threadId, userId: actor.id });
+    signal?.throwIfAborted();
+    const matches = messages.filter(m => m.role === "tool" && "toolCallId" in m && m.toolCallId === callId);
+    const content = matches.length === 1 ? matches[0].content : undefined;
+    return typeof content === "string" ? content : undefined;
+  },
 });
 // Every Bot a person runs learns which OpenDuet channel its run is in. See openduet/run-channel.ts.
 const actorAgentResolver = withRunChannels(baseAgentResolver, (owner, thread) =>
@@ -2017,6 +2186,7 @@ const responsibilityEngine = createServerResponsibilityEngine({
   buildAgentFor,
   actorFor,
   computerGateway,
+  ownerOnlyComputers: !config.singleUser,
   agentProfileStore,
   bootAuditStore,
   signInService,
@@ -2101,8 +2271,51 @@ const responsibilitySweep = repeatAfterEach(async () => {
 }, 2_000);
 
 const approvalQueue = createWorkQueue(database);
+const blenderJobs = createBlenderJobs({
+  queue: approvalQueue, owner: workOwner("blender-export"),
+  channelFor: async (actorId, threadId) =>
+    (await channelSourceForRun({ actorId, threadId, botId: "openduet" }))?.channelId,
+  async deliver(job, channelId, text) {
+    const id = exportJobId(job.jobId, "message");
+    const { messages } = await routineIntelligence.getThreadMessages({ threadId: job.threadId, userId: job.actorId });
+    if (!messages.some(message => message.id === id && message.role === "assistant")) {
+      const deliver = signallingBusy(createTurnRunner({
+        admission: serverTurnAdmission, intelligence: routineIntelligence, runner: routineAgentRunner,
+        buildAgentFor: async () => new QuickChatAgent({ agentId: job.botId, description: "Resultado de exportación" }, text, undefined, id),
+      }), (thread, busy, run) => channelStore.signalBusy(thread, busy, run));
+      await deliver({ ownerUserId: job.actorId, agentId: job.botId, threadId: job.threadId,
+        runId: exportJobId(job.jobId,"delivery"), routineId: "blender-export", instruction: "",
+        userMessage: { id: exportJobId(job.jobId,"notice"), role: "system", content: "Resultado de la exportación solicitada en este chat." } });
+    }
+    await channelStore.recordActivity(await actorFor(job.actorId), channelId,
+      { text, agentId: job.botId, at: new Date() }, { id });
+  }
+});
+configureBlenderExports(blenderJobs);
+const blenderSweep = repeatAfterEach(async () => {
+  try { await blenderJobs.tick(); }
+  catch (error) { console.warn("[blender-export]", error instanceof Error ? error.message : "No se pudo procesar el trabajo"); }
+}, 2000);
+const workspaceOwner = workOwner("channel-workspace");
+const workspaceSweep = computerGateway && repeatAfterEach(async () => {
+  await provisionConversationFolders(approvalQueue, workspaceOwner,
+    async (botId, path, ownerUserId) => {
+      if (!config.singleUser) {
+        if (!ownerUserId) return;
+        const actor = await actorFor(ownerUserId);
+        if (!canUseComputer(await agentProfileStore.get(actor, botId), actor, true)) return;
+      }
+      await computerGateway.ensureConversationFolder(botId, path);
+    });
+}, 1000);
 const approvalOwner = workOwner("approval");
 const executeApprovedAction = createApprovedActionExecutor({
+  visualReassignment: multiAgentRuntime
+    ? (action, snapshot) => multiAgentRuntime.approvedVisualReassignment(
+        { ownerId: action.actorId, botId: action.botId, threadId: action.threadId }, action.args,
+        { input: { runId: snapshot.runId, threadId: snapshot.threadId, messages: snapshot.messages },
+          initiator: snapshot.initiator ?? PERSON_INITIATOR }, snapshot.toolCallId)
+    : undefined,
   workflowAction: multiAgentRuntime
     ? (action, snapshot) => multiAgentRuntime.performAction(
         { ownerId: action.actorId, botId: action.botId, threadId: action.threadId },
@@ -2127,14 +2340,23 @@ const executeApprovedAction = createApprovedActionExecutor({
   callTool: (input) => pluginStore.callTool(input),
   credentialActorFor: (actorId, botId, ref) =>
     teamBots.credentialActorFor(actorId, botId)(ref),
-  coordinationCall: (input) => coordination.call(input),
+  coordinationCall: async (input) => {
+    if (input.name === "project_memory_write") {
+      const tools = await projectMemoryToolsForActor(input.run.actorId, input.run.botId, input.run.initiator ?? PERSON_INITIATOR);
+      const tool = tools.find(candidate => candidate.ref === projectMemoryWriteRef);
+      if (!tool) return null;
+      const text = await tool.execute(input.args);
+      return { text, isError: text.startsWith(REFUSAL_MARKER) };
+    }
+    return coordination.call(input);
+  },
   readRun: (value) => readApprovedRunAssertion(value, config.keyEncryptionKey),
   answer: vendorAnswer,
   privateShareToolRef: PRIVATE_SHARE_TOOL_REF,
   refusalMarker: REFUSAL_MARKER,
   personInitiator: PERSON_INITIATOR,
 });
-const approvalContinuationRunner = createTurnRunner({
+const approvalContinuationRunner = chatJobs.wrap(createTurnRunner({
   admission: serverTurnAdmission,
   intelligence: routineIntelligence,
   runner: routineAgentRunner,
@@ -2145,7 +2367,7 @@ const approvalContinuationRunner = createTurnRunner({
   learningContainerForThread: (input) =>
     copilotRuntime.learning?.containerForThread(input) ??
     Promise.resolve(undefined),
-});
+}));
 // The drawer's channels, and the Bot's hello in a new one. See openduet/channels.ts.
 const openDuetChannels = createDuetChannelStore({
   database,
@@ -2188,7 +2410,7 @@ const groupConversations = createGroupConversations({
       const profile = await agentProfileStore.get(actor, agentId);
       if (!profile) throw new Error("That Bot is not available to this owner.");
       // A Team Bot's teammate uses the Bot, not its owner's signed-in computer.
-      if (!canUseComputer(profile, actor)) return [];
+      if (!canUseComputer(profile, actor, !config.singleUser)) return [];
       return createHeadlessComputerTools({
         gateway: computerGateway,
         botId: agentId,
@@ -2231,7 +2453,7 @@ const groupConversations = createGroupConversations({
     teamBots.listenForConsent(ownerUserId, agentId),
 });
 
-const approvalSweep = repeatAfterEach(
+const approvalSweep = startApprovalWorkers(
   createApprovalResumeTick({
     approvalQueue,
     approvalOwner,
@@ -2250,8 +2472,10 @@ const approvalSweep = repeatAfterEach(
     // Assigned further down, once delivery is wired.
     notify: (scope, input) => deliveryNotifications(scope, input),
   }),
-  2_000,
 );
+const approvalOffers = await startWorkOfferedListener(config.databaseUrl, kind => {
+  if (kind === "approval.resume") approvalSweep.wake();
+}).catch(() => undefined); // The durable queue is also polled if LISTEN is unavailable.
 const deliveryProviders = configuredDeliveryProviders(
   config.publicUrl ?? config.auth?.baseUrl ?? `http://localhost:${config.port}`,
 );
@@ -2443,6 +2667,7 @@ const proactiveEngine = createProactiveEngine({
 });
 const proactiveSweep = repeatAfterEach(async () => {
   try {
+    await chatJobs.reconcileAbandoned();
     await proactiveEngine.sweep();
   } catch (error) {
     console.error(
@@ -2477,7 +2702,7 @@ const wakeUpRunner = createWakeUpRunner({
       const profile = await agentProfileStore.get(actor, agentId);
       if (!profile) throw new Error("That Bot is not available to this owner.");
       // A Team Bot's teammate uses the Bot, not its owner's signed-in computer.
-      if (!canUseComputer(profile, actor)) return [];
+      if (!canUseComputer(profile, actor, !config.singleUser)) return [];
       return createHeadlessComputerTools({
         gateway: computerGateway,
         botId: agentId,
@@ -2687,7 +2912,9 @@ await installEnterpriseControls({
   ...(computerProvider ? { provider: computerProvider } : {}),
   ...(config.computer?.token ? { computerToken: config.computer.token } : {}),
   ...(config.webBotAuth ? { webBotAuth: config.webBotAuth } : {}),
-  builtInModel: `${runtimeModel.provider}/${runtimeModel.defaultModel}`,
+  builtInModel: chatModel.vertex
+    ? `vertex/${chatModel.vertex.model}`
+    : `${runtimeModel.provider}/${runtimeModel.defaultModel}`,
   people: peopleStore,
   initialAdminEmails: config.auth?.initialAdminEmails ?? [],
 });
@@ -2896,8 +3123,16 @@ const app = createApp(
     routineDraft: createRoutineDrafter(chooseSkills),
     openduet: {
       multiagent: multiAgentRuntime,
+      directMediaReceipt: async (actorId,botId,threadId,callId) => {
+        if (!await channelSourceForRun({actorId,botId,threadId})) return;
+        const {messages} = await routineIntelligence.getThreadMessages({threadId,userId:actorId});
+        const call = messages.flatMap(m => m.role === "assistant" && "toolCalls" in m ? m.toolCalls ?? [] : []).find(c => c.id === callId);
+        const receipt = messages.find(m => m.role === "tool" && "toolCallId" in m && m.toolCallId === callId);
+        if (call && typeof receipt?.content === "string") return {id:callId,name:call.name,args:call.args,result:receipt.content};
+      },
       pages: openDuetPages,
       tasks: openDuetTasks,
+      chatJobs,
       // The checklist onboarding ends on. Facts and verdicts about this configuration, never values.
       setup: createSetupSources({
         productName: tenantPackage.productName,
@@ -2964,6 +3199,7 @@ const app = createApp(
 
   identityStore,
   identityGithubCallback,
+  githubRepositories,
 );
 
 const { addresses: listening } = startHttpServer({
@@ -2999,10 +3235,14 @@ if (config.singleUser) {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     channelBusySweep.stop();
+    workspaceSweep?.stop();
+    blenderSweep.stop();
     responsibilitySweep.stop();
     wakeUpSweep.stop();
     wakeUpReaper.stop();
+    awsSkillSync?.stop();
     memorySweep.stop();
+    threadHistorySweep?.stop();
     outlookArchiveSweep.stop();
     proactiveSweep.stop();
     approvalSweep.stop();
@@ -3010,6 +3250,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     groupSweep.stop();
     for (const sweep of deliverySweeps) sweep.stop();
     void Promise.allSettled([
+      approvalOffers?.stop() ?? Promise.resolve(),
       channelActivityListener.stop(),
       policyListener.stop(),
       // Started only where handing work between Bots is switched on, so it is often not there.

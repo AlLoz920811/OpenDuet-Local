@@ -1309,10 +1309,11 @@ serve<StreamData>({
       ) {
         const body = (await request.json().catch(() => null)) as {
           path?: unknown;
+          explicit?: unknown;
         } | null;
         try {
           return json(
-            await workspace.initializeProjectDefault(String(body?.path ?? "")),
+            await workspace.initializeProjectDefault(String(body?.path ?? ""), body?.explicit === true),
           );
         } catch (error) {
           return json(
@@ -1324,14 +1325,27 @@ serve<StreamData>({
         }
       }
 
+      if (url.pathname === "/files/directory" && request.method === "POST") {
+        const body = await request.json().catch(() => null);
+        if (typeof body?.path !== "string") return json({ error: "Missing folder path." }, 400);
+        try {
+          return json(await workspace.ensureDirectory(body.path));
+        } catch (error) {
+          return json({ error: describe(error, "Could not create the folder.") }, fileStatus(error));
+        }
+      }
+
       if (url.pathname === "/files/list" && request.method === "POST") {
         const body = (await request.json().catch(() => null)) as {
           path?: unknown;
+          limit?: unknown;
+          cursor?: unknown;
         } | null;
         try {
           return json(
             await workspace.list(
               typeof body?.path === "string" ? body.path : undefined,
+              { limit: body?.limit, cursor: body?.cursor },
             ),
           );
         } catch (error) {

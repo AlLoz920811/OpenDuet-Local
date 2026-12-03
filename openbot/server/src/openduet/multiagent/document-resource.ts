@@ -25,3 +25,16 @@ export function documentResource(
   if (target)
     return `document:${plugin}:${createHash("sha256").update(target).digest("hex")}`;
 }
+
+/** Focus-dependent actions must not switch windows or tabs between steps. */
+export function desktopUse(name: string): "interaction" | "operation" | undefined {
+  const ref = refFromToolName(name) ?? name;
+  if (/^windows-desktop\//.test(ref))
+    return ref.endsWith("/list_windows") ? "operation" : "interaction";
+  if (/^blender-local\//.test(ref))
+    return ref.endsWith("/status") ? "operation" : "interaction";
+  if (/^(?:host_|host-access\/)/.test(ref)) return "operation";
+  if (/^computer_(?:navigate|select_tab|close_tab|read|snapshot|screenshot|click|type|key|scroll|set_viewport)$/.test(name))
+    return "interaction";
+  if (name.startsWith("computer_")) return "operation";
+}

@@ -1,4 +1,7 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { visualReassignmentRef } from "@openbot/shared/visual-reassignment";
+import { avatarChargeQuestion } from "@openbot/shared/avatar-charge";
+import { terraformApplyRef } from "@openbot/shared/terraform-approval";
 import { createAuditStore, recordAuditEvent } from "../audit";
 import type { Database } from "../db/client";
 import {
@@ -12,6 +15,7 @@ import { workItems } from "../db/schema/work";
 import { unspentCompletedShare } from "./private-share-permit";
 import {
   type ApprovalAction,
+  type ApprovalInboxRecord,
   ApprovalNotFoundError,
   type ApprovalPolicyStore,
   type ApprovalPreferences,
@@ -89,6 +93,21 @@ export function createApprovalStore(database: Database): ApprovalStore {
         .orderBy(desc(approvalRequests.createdAt))
         .limit(100);
     },
+    async listForInbox(owner) {
+      const { action, result, ...metadata } = getTableColumns(approvalRequests);
+      // Keep the full decision arguments. The saved chat and tool output belong to
+      // the execution path; fetching them for every inbox poll can exhaust the pool.
+      return database
+        .select({
+          ...metadata,
+          action: sql<ApprovalInboxRecord["action"]>`${action} - array['continuation', 'reviewMessages']::text[]`,
+          result: sql<ApprovalInboxRecord["result"]>`${result} - 'content'`,
+        })
+        .from(approvalRequests)
+        .where(eq(approvalRequests.ownerUserId, owner))
+        .orderBy(desc(approvalRequests.createdAt))
+        .limit(100);
+    },
     async forRun(owner, runId) {
       return database
         .select()
@@ -153,6 +172,11 @@ export function createApprovalStore(database: Database): ApprovalStore {
         if (!request) throw new ApprovalNotFoundError();
         if (request.status !== "pending")
           throw new ApprovalRefusedError("This request was already decided.");
+        if (avatarChargeQuestion(request.action) && decision === "allow_always") throw new ApprovalRefusedError("Cada generación requiere aprobar su cotización.");
+        if (request.action.toolRef === terraformApplyRef && decision === "allow_always")
+          throw new ApprovalRefusedError("Cada plan requiere su propia autorización.");
+        if (request.action.toolRef === visualReassignmentRef && decision === "allow_always")
+          throw new ApprovalRefusedError("Cada reasignación requiere su propia autorización.");
         const handOff = request.action.policy?.behaviour === "hand_off";
         if (handOff && decision !== "handled" && decision !== "deny")
           throw new ApprovalRefusedError(
@@ -199,7 +223,7 @@ export function createApprovalStore(database: Database): ApprovalStore {
           .values({
             kind: "approval.resume",
             key: id,
-            payload: { ownerUserId: owner, approvalId: id },
+            payload: { ownerUserId: owner, approvalId: id, threadId: request.action.threadId },
           })
           .onConflictDoNothing();
         await tx.execute(
@@ -516,7 +540,7 @@ function createPolicyStore(database: Database): ApprovalPolicyStore {
             .values({
               kind: "approval.resume",
               key: request.id,
-              payload: { ownerUserId: owner, approvalId: request.id },
+              payload: { ownerUserId: owner, approvalId: request.id, threadId: request.action.threadId },
             })
             .onConflictDoNothing();
           await tx.execute(

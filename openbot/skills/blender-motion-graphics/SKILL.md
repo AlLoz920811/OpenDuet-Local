@@ -5,6 +5,8 @@ description: Build or revise a reproducible Blender scene and camera animation f
 
 # Blender motion graphics
 
+A forest clearing can be modeled by assigning `surface: forest` to a horizontal plane, centered along the subject's travel on X. For a stationary introduction before a roll, leave the base camera unkeyed. On the animation copy, `introOrbitSeconds` makes a complete tracking orbit and returns to that camera pose. `seconds` counts only the subsequent rolling shot. Read the measured motion and use the returned animated scene ID for export.
+
 Produce editable 3D sources and rendered chapter assets from the delegated storyboard. Keep one shared world for continuous takes so geometry does not drift between chapters.
 
 ## Capability and source check
@@ -13,7 +15,11 @@ Inspect granted tools first. Use Blender MCP only if it is exposed and responds;
 
 Read the actual `.blend` source, references and acceptance criteria. Save an approved source hash/version before modifications. Work in a new output file or a controlled copy; do not clear an existing scene unless replacement is within the task. Derive approximate geometry openly when references lack measurements.
 
+For a reference-based rolling character, Modelador calls create_scene with the original catalogue PNG URL (referenceUrl), a sphere with surface artwork and a wide plane with surface grass. Aim the camera from negative Y, keep the subject on the ground, and leave the camera unkeyed if it will follow the roll. Pass the exact sphere name, artwork receipt and sceneId to Animador. Animador calls animate_roll and passes its new sceneId plus measured turns and duration to Técnico de Render. The render technician enqueues that version with render_animation once. A queued receipt means the handoff is complete; the worker delivers and verifies the final video asynchronously.
+
 ## Production
+
+For an MP4 of an existing connector-owned scene, reuse its scene ID from the conversation. Start one export with the granted `blender-local/render_animation` tool. Acknowledge the queue receipt and let the turn finish. The background worker resumes missing frames, verifies playback and posts the final link to the originating chat. Use `blender-local/verify_animation` for an explicit recheck of a finished export.
 
 1. Define stable object/collection names, world axes, scale, camera target, lens, color management and lighting. Keep approved landmarks fixed; record any intentional geometry change.
 2. Prefer repeatable Python `bpy` operations for scene construction and batch rendering. Write scripts inside the authorized workspace and make repeated runs update the named task collection rather than duplicate it. Do not depend on selection, viewport state or UI context when the data API suffices.

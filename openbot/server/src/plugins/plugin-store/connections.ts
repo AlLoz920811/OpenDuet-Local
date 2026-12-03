@@ -3164,9 +3164,8 @@ export function connectionMethods(context: StoreContext) {
      * comes back as `vendorRevoked: false` so the page can tell the person to finish at the vendor.
      * A token the vendor already calls invalid is `already_gone`: nothing is left to withdraw.
      *
-     * THE ACCESS TOKEN NEEDS NOTHING. Nothing caches one (see `connectionTokenFor`): every call
-     * trades the refresh token for a fresh access token and throws it away, so once the row is gone
-     * no call can mint another.
+     * Removing this row blocks the next call. `connectionTokenFor` checks it before exchanging
+     * a refresh token or reusing a short-lived access token for an image workflow.
      *
      * ONLY THE ASKER'S OWN ROW, by `(serverId, userId)` from the session: the route passes the
      * signed-in person and nothing from the request names whose account this is. A person with no

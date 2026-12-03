@@ -206,6 +206,7 @@ export function ChannelSheet({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="duet-veil fixed inset-0 z-50 transition-opacity duration-[var(--duet-dur-sheet)] data-ending-style:duration-[var(--duet-dur-enter)] data-ending-style:opacity-0 data-starting-style:opacity-0" />
         <DialogPrimitive.Popup
+          data-dialog-pop
           className={cn(
             "duet-face fixed inset-x-0 top-[max(env(safe-area-inset-top),12px)] bottom-0 z-50 mx-auto flex w-full max-w-[430px] flex-col overflow-y-auto rounded-t-[38px] bg-duet-surface px-4 pb-[max(env(safe-area-inset-bottom),16px)] text-duet-ink shadow-duet-raised outline-none",
             "transition-[opacity,translate] motion-safe:duration-[var(--duet-dur-sheet)] motion-safe:data-ending-style:duration-[var(--duet-dur-enter)] motion-safe:data-ending-style:translate-y-full motion-safe:data-starting-style:translate-y-full motion-reduce:duration-[var(--duet-dur-swap)] motion-reduce:data-ending-style:opacity-0 motion-reduce:data-starting-style:opacity-0",

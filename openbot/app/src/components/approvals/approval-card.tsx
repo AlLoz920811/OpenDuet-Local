@@ -1,7 +1,11 @@
 import { UI_LOCALE } from "@/lib/locale";
+import { visualReassignmentRef } from "@openbot/shared/visual-reassignment";
+import { avatarChargeQuestion } from "@openbot/shared/avatar-charge";
+import { terraformApplyRef } from "@openbot/shared/terraform-approval";
+import { DecisionPrompt, PillButton } from "@/components/duet/decision-prompt";
+export { PillButton } from "@/components/duet/decision-prompt";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  type ComponentProps,
   Fragment,
   type ReactNode,
   useId,
@@ -11,6 +15,7 @@ import { DuetIcon, type DuetIconName } from "@/components/duet/icons";
 import { DuetCard, OutcomePill, Rule, Tile } from "@/components/duet/kit";
 import {
   approvalOutcome,
+  approvalQuestion,
   approvalPlace,
   clockTime,
   decisionReceipt,
@@ -31,29 +36,7 @@ const KIND_ICON: Record<
   other: "shield",
 };
 
-/** A pill button half the card wide, as the film draws Refuse and Allow once. */
-export function PillButton({
-  children,
-  primary = false,
-  className,
-  ...props
-}: ComponentProps<"button"> & { primary?: boolean }) {
-  return (
-    <button
-      className={cn(
-        "type-row inline-flex min-h-[46px] min-w-0 flex-1 basis-[7rem] items-center justify-center rounded-full px-4 py-2.5 font-semibold transition-[filter,transform,opacity,background-color] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-duet-violet/40 active:scale-[0.98] disabled:opacity-50",
-        primary
-          ? "bg-duet-black text-duet-on-black hover:brightness-125"
-          : "text-duet-ink shadow-[inset_0_0_0_1px_var(--duet-hair)] hover:bg-duet-tile",
-        className,
-      )}
-      type="button"
-      {...props}
-    >
-      {children}
-    </button>
-  );
-}
+
 
 /**
  * One action a Bot wants to take, drawn the way the film draws the email it wants to send: what it
@@ -76,6 +59,7 @@ export function ApprovalCard({
   error,
   onDecide,
   compact = false,
+  chat = false,
   decidedNow = false,
   className,
 }: {
@@ -87,6 +71,7 @@ export function ApprovalCard({
   onDecide?: (choice: ApprovalDecision) => void;
   /** Only the title, the outcome and who decided: a decided card left in a conversation. */
   compact?: boolean;
+  chat?: boolean;
   /** The request was decided while it was on screen, in a card this one replaces. */
   decidedNow?: boolean;
   className?: string;
@@ -101,6 +86,27 @@ export function ApprovalCard({
   const handOff = request.action.policy?.behaviour === "hand_off";
   const outcome = approvalOutcome(request);
   const receipt = waiting ? null : decisionReceipt(request);
+  const reassignment = (Boolean(avatarChargeQuestion(request.action)) || [visualReassignmentRef, terraformApplyRef].includes(request.action.toolRef));
+  if (chat || (reassignment && !handOff)) {
+    return (
+      <DecisionPrompt actor={request.action.requesterRole ?? (avatarChargeQuestion(request.action) ? (request.action.toolRef === "higgsfield/generate_image" ? "artista" : "animador") :
+        request.action.toolRef === terraformApplyRef ? "azure" : undefined)} question={approvalQuestion(request)} className={className}
+        role={waiting ? "region" : undefined} aria-label={waiting ? "Esperando su aprobación" : undefined}
+        status={waiting ? null : request.result?.error && request.decision !== "deny"
+          ? "La acción no se completó." : receipt ?? outcome?.label ?? "Solicitud cerrada"} error={error}>
+        <PillButton disabled={busy || !onDecide} onClick={() => onDecide?.("deny")}>Rechazar</PillButton>
+        {handOff ? (
+          <PillButton disabled={busy || !onDecide} onClick={() => onDecide?.("handled")} primary>Ya lo hice</PillButton>
+        ) : (
+          <>
+            <PillButton disabled={busy || !onDecide} onClick={() => onDecide?.("allow_once")} primary>Permitir una vez</PillButton>
+            {!reassignment && <PillButton disabled={busy || !onDecide} title="Permitir también las próximas solicitudes de este tipo"
+              onClick={() => onDecide?.("allow_always")}>Permitir siempre</PillButton>}
+          </>
+        )}
+      </DecisionPrompt>
+    );
+  }
   const caption = [botName, view.app, approvalPlace(request)]
     .filter(Boolean)
     .join(" · ");
@@ -258,7 +264,7 @@ function ApprovalContent({
         </Fragment>
       ))}
       {view.body ? <ApprovalBody body={view.body} /> : null}
-      {request.action.policy?.reason ? (
+      {request.action.policy?.reason && request.action.policy.reason !== view.body ? (
         <p className="type-label px-4 pt-1 pb-1 text-duet-ink-2">
           {handOff ? "Te he dado: " : ""}
           {request.action.policy.reason}

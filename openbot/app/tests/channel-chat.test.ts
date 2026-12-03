@@ -1,7 +1,19 @@
 import type { Attachment } from "@copilotkit/react-core/v2";
 import { describe, expect, test } from "bun:test";
-import { toMessageContent } from "@/components/channels/channel-chat";
+import { mergeStoredMessages, toMessageContent } from "@/components/channels/channel-chat";
+import type { Message } from "@ag-ui/core";
 import { attachmentUrl } from "@/lib/channels/attachments";
+
+test("reopening a settled turn restores an approved image call from its recorded result exactly once", () => {
+  const call = (id: string) => ({id, type:"function" as const, function:{name:id,arguments:"{}"}});
+  const local: Message = {role:"assistant",id:"agent",content:"avance local",toolCalls:[call("lookup")]};
+  const stored: Message[] = [{...local,content:"",toolCalls:[call("lookup"),call("generate_image"),call("unanswered")]},
+    {id:"approval:one",role:"tool",toolCallId:"generate_image",content:"recorded job"}];
+  const merged = mergeStoredMessages([local],stored,new Set(),true);
+  expect(merged[0]).toMatchObject({...local,toolCalls:[call("lookup"),call("generate_image")]});
+  expect(mergeStoredMessages(merged,stored,new Set(),true)).toBe(merged);
+  expect(mergeStoredMessages([local],stored,new Set(),false)[0]).toBe(local);
+});
 
 /**
  * `toMessageContent` is the wire format every attachment message is built from — the contract

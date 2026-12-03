@@ -17,6 +17,13 @@ const eventFields = {
     description: "Zona IANA, por ejemplo America/Mexico_City.",
   },
 };
+const requestId = {
+  type: "string",
+  description:
+    "ID idempotente: 5 a 1024 caracteres 0-9 y a-v; sirve un UUID sin guiones.",
+};
+export const CALENDAR_CREATE_MEET = "calendar_create_meet_event";
+
 export const calendarTools: McpTool[] = [
   {
     name: "calendar_get_event",
@@ -37,12 +44,19 @@ export const calendarTools: McpTool[] = [
       type: "object",
       properties: {
         ...eventFields,
-        requestId: {
-          type: "string",
-          description:
-            "ID idempotente: 5 a 1024 caracteres 0-9 y a-v; sirve un UUID sin guiones.",
-        },
+        requestId,
       },
+      required: ["summary", "start", "end", "requestId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: CALENDAR_CREATE_MEET,
+    description:
+      "Programa una reunión personal de Google Meet en tu calendario principal. Requiere hora de inicio y fin con zona explícita y aprobación de escritura. No añade invitados ni envía avisos. Si el enlace está pendiente, consulta el evento con calendar_get_event usando el ID devuelto.",
+    inputSchema: {
+      type: "object",
+      properties: { ...eventFields, requestId },
       required: ["summary", "start", "end", "requestId"],
       additionalProperties: false,
     },
@@ -71,6 +85,46 @@ const result = (value: unknown, isError = false): McpCallResult => ({
 const fail = (text: string) => result(text, true);
 const text = (args: Record<string, unknown>, key: string) =>
   typeof args[key] === "string" ? (args[key] as string).trim() : "";
+
+type Conference = {
+  hangoutLink?: unknown;
+  conferenceData?: {
+    entryPoints?: { entryPointType?: string; uri?: string }[];
+    conferenceSolution?: { key?: { type?: string } };
+    createRequest?: {
+      conferenceSolutionKey?: { type?: string };
+      status?: { statusCode?: string };
+    };
+  };
+};
+
+export function calendarMeetDetails(event: Conference, requested = false) {
+  const conference = event.conferenceData;
+  const provider =
+    conference?.conferenceSolution?.key?.type ??
+    conference?.createRequest?.conferenceSolutionKey?.type;
+  if (provider && provider !== "hangoutsMeet")
+    return requested ? { meetStatus: "unconfirmed" } : {};
+  const video = Array.isArray(conference?.entryPoints)
+    ? conference.entryPoints.find((entry) => entry?.entryPointType === "video")
+        ?.uri
+    : undefined;
+  const status = conference?.createRequest?.status?.statusCode;
+  if (status === "failure") return { meetStatus: "failed" };
+  if (status === "pending") return { meetStatus: "pending" };
+  for (const candidate of [event.hangoutLink, video]) {
+    const url = typeof candidate === "string" ? URL.parse(candidate) : null;
+    if (
+      url?.origin === "https://meet.google.com" &&
+      !url.username &&
+      !url.password &&
+      url.pathname !== "/"
+    )
+      return { meetUrl: url.href, meetStatus: "ready" };
+  }
+  return requested ? { meetStatus: "unconfirmed" } : {};
+}
+
 function eventTime(value: string, timeZone: string) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(value);
   if (
@@ -102,7 +156,8 @@ export async function callCalendarTool(
     return fail("Conecta Google Calendar antes de usarlo.");
   if (!calendarTools.some((t) => t.name === name))
     return fail("Herramienta de Calendar desconocida.");
-  const isCreate = name === "calendar_create_event";
+  const isMeet = name === CALENDAR_CREATE_MEET;
+  const isCreate = name === "calendar_create_event" || isMeet;
   const isRead = name === "calendar_get_event";
   const eventId = text(args, "eventId");
   if (!isCreate && !eventId) return fail("Falta eventId.");
@@ -140,6 +195,10 @@ export async function callCalendarTool(
       args.timeZone !== undefined
     ) {
       if (!start || !end) return fail("Proporciona start y end juntos.");
+      if (isMeet && (start.length === 10 || end.length === 10))
+        return fail(
+          "Google Meet requiere hora de inicio y fin con zona explícita.",
+        );
       try {
         if (timeZone) new Intl.DateTimeFormat("es", { timeZone }).format();
         body.start = eventTime(start, timeZone);
@@ -163,12 +222,21 @@ export async function callCalendarTool(
         return fail("requestId debe tener de 5 a 1024 caracteres 0-9 y a-v.");
       body.id = id;
       body.reminders = { useDefault: false };
+      if (isMeet) {
+        body.conferenceData = {
+          createRequest: {
+            requestId: id,
+            conferenceSolutionKey: { type: "hangoutsMeet" },
+          },
+        };
+      }
     } else if (!Object.keys(body).length)
       return fail("Indica al menos un campo que modificar.");
   }
   const path = `/calendar/v3/calendars/primary/events${isCreate ? "" : `/${encodeURIComponent(eventId)}`}`;
   const url = new URL(connection.url.replace(/\/+$/, "") + path);
   if (!isRead) url.searchParams.set("sendUpdates", "none");
+  if (isMeet) url.searchParams.set("conferenceDataVersion", "1");
   try {
     const response = await fetch(url, {
       method: isRead ? "GET" : isCreate ? "POST" : "PATCH",
@@ -216,6 +284,7 @@ export async function callCalendarTool(
       end,
       status,
       htmlLink,
+      ...calendarMeetDetails(data, isMeet),
       ...(isRead ? { attendees } : {}),
     });
   } catch (error) {

@@ -16,6 +16,7 @@ export const AGENT_TRIGGER = "@";
 export const COMMAND_TRIGGER = "/";
 
 export type ComposerDraft = {
+  revisionOf?: import("../message-revisions").MessageRevision;
   /** Plain text, with chips flattened back to `@Agent` / `/command`. */
   text: string;
   /**

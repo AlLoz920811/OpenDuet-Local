@@ -295,6 +295,18 @@ describe("a backlog of unnamed conversations", () => {
 });
 
 describe("naming a claimed conversation", () => {
+  test("a conversational greeting names its channel locally", async () => {
+    const channel = await createUsedChannel(await createUser());
+    const greeting = "hola open duet como estais";
+    await offer(channel.id);
+    const report = await summariseClaimedChannels(options({
+      transcript: transcriptOf(greeting, "¡Hola! Todo bien por aquí. ¿En qué te ayudo?"),
+      title: async () => { throw new Error("Unexpected title model call"); },
+    }));
+    expect(report.written).toContain(channel.id);
+    expect((await summaryOf(channel.id))?.summary).toBe("Saludo inicial");
+  });
+
   test("writes the title and stamps when it was written", async () => {
     const owner = await createUser();
     const channel = await createUsedChannel(owner);

@@ -5,6 +5,34 @@ que crea un grafo de tareas. Cada especialista ejecuta su propio ciclo de modelo
 y herramientas con contexto independiente. Los resultados pasan por un evaluador
 antes de desbloquear las tareas que dependen de ellos.
 
+## Memoria del proyecto OpenDuet
+
+CortexDB guarda notas del proyecto y documentos seleccionados en una colección
+compartida. El orquestador consulta esa colección al responder preguntas sobre
+el proyecto. Los especialistas de arquitectura, desarrollo, operaciones y
+memoria consultan la misma colección al recibir una tarea cuyo objetivo nombra
+el proyecto configurado. Cada resultado conserva su origen cuando está
+disponible y se entrega como referencia. El almacén de flujos conserva los
+checkpoints, las decisiones del evaluador y las aprobaciones.
+
+Configura las variables `OPENDUET_CORTEXDB_*` de `.env.example` para el dueño,
+agente y colección. `OPENDUET_CORTEXDB_HARNESS_PROJECT=OpenDuet` conecta a los
+especialistas. `OPENDUET_CORTEXDB_READ_TOKEN` usa una clave `read-only` de esa
+colección. Una clave separada `read-write` con el mismo alcance habilita
+`OPENDUET_CORTEXDB_WRITE_TOKEN`.
+
+En el chat puedes pedir «guarda este acuerdo», «¿qué habíamos acordado?» o
+«archiva esta nota». También puedes seleccionar `/memoria-del-proyecto`.
+El servidor ejecuta la operación en la colección autorizada. Usa los IDs
+que devuelve la skill para abrir o cambiar registros concretos.
+
+La skill consulta, edita, relaciona, revisa, consolida, importa texto y exporta
+registros en páginas JSON. Contrasta afirmaciones estructuradas con las notas
+del proyecto y devuelve sus fuentes guardadas. Las notas de sesión se recuperan
+en su chat de origen. El historial conserva las últimas 20 versiones anteriores
+por nota. Archivar oculta una nota en las consultas ordinarias. El borrado
+definitivo y la limpieza de notas caducadas pasan por la tarjeta de aprobación.
+
 ## Agentes y modelos
 
 La opción `OPENDUET_MODEL_GENERATION=6.2` usa `gpt-6.2-sol` para los roles de
@@ -19,6 +47,8 @@ despliegues anteriores tras reiniciar el servidor y recrear el contenedor.
 | Orquestador | GPT-6.1-Sol | medium | Descomponer, delegar y presentar el resultado |
 | Arquitecto | GPT-6-Astra | high | Arquitectura y contratos; lectura del proyecto |
 | Desarrollo | GPT-6.1-Sol | high | Implementación y pruebas con directivas AGENTS.md |
+| Testing | Gemini 4 Neon | high | Diseño y ejecución de pruebas de software con registros de ejecución |
+| QA de Software | Gemini 4 Neon | medium | Revisión independiente de cobertura, resultados y riesgos |
 | Investigación | Gemini 4 Argon | medium | Investigación pública con Google Search |
 | Azure | GPT-6.1-Sol | high | Skills de Azure, inventario y gastos reales; preparación de infraestructura autorizada |
 | Operaciones | GPT-6.1-Sol | medium | Terminal, Git, Python y archivos autorizados |
@@ -32,10 +62,47 @@ Los cuatro modelos OpenAI usan Responses API en el recurso Foundry configurado.
 Argon y Flash utilizan Vertex. Argon dispone de Google Search.
 Los agentes que comparten Sol también comparten su presupuesto de tokens del servidor.
 
-El equipo de producción creativa completa los 22 roles. Dirección, Guion,
-Modelado, Optimización, Programación y Publicación usan Sol. Arte, Animación
-y Diseño usan Terra. Auditoría usa Astra y Auxiliar usa Luna. La vista
-**Agentes** muestra la asignación vigente de cada rol.
+**Motion Creative** es el equipo creativo de OpenDuet. Sus especialistas
+participan en el mismo flujo multiagente. Los perfiles y permisos se describen
+en la [guía de Motion Creative](motion-graphics-agents.md). La ruta
+`GET /api/multi-agent/models` muestra la asignación configurada de cada rol.
+
+**Scout** recibe búsquedas de solicitudes de compra en el chat de OpenDuet.
+Por ejemplo, «Delega a Scout una búsqueda de solicitudes abiertas de servicios
+de IA en Querétaro usando el MCP de Apollo». El Orquestador, el Prospector B2B,
+el Verificador de Compras y el Analista Comercial usan `gpt-6.2-sol` con
+esfuerzo medio. El Evaluador usa esfuerzo alto con Sol y reserva
+`gpt-6.2-astra` para la verificación de compras y las tareas complejas.
+El Prospector requiere una cuenta Apollo.io conectada y el permiso
+`apollo_organizations_lookup` en OpenDuet. Los recibos del MCP acreditan las
+empresas consultadas, y la búsqueda pública acredita las fuentes de compra.
+La vigencia se determina con un aviso del comprador que indique que recibe
+propuestas o un plazo de recepción vigente.
+
+El equipo de desarrollo reúne Arquitectura, Desarrollo, Operaciones, Diseño
+UI/UX, Testing y QA de Software. Arquitectura puede consultar Archify y
+Diseño UI/UX puede consultar Impeccable cuando el asistente tiene concedidas
+esas habilidades. En un flujo de prueba y revisión, QA depende
+de Testing y recibe su informe aceptado junto con los registros de terminal
+guardados por el motor. QA comprueba los casos, códigos de salida y límites de
+cobertura sin volver a ejecutar los comandos. Un fallo de prueba puede ser un
+resultado válido de Testing y motivo suficiente para que QA recomiende bloquear
+la entrega.
+
+El respaldo de inferencia de los agentes sigue el orden Vertex AI → Foundry →
+Bedrock con los modelos habilitados para cada rol. Los flujos cuyo modelo
+principal es de Foundry empiezan en ese proveedor. Un error de facturación,
+cuota o inferencia puede activar el siguiente proveedor. Las cancelaciones,
+los rechazos de contenido y el límite local de tamaño de entrada conservan
+su tratamiento.
+
+Al cambiar de proveedor, los especialistas reciben los registros ya guardados.
+Si la primera secuencia del proveedor de respaldo pide la misma operación, el
+motor reutiliza el resultado guardado. Las operaciones pendientes o inciertas
+continúan sujetas a reconciliación y aprobación. El cambio en el chat en
+streaming ocurre antes de emitir contenido o una llamada de herramienta.
+Los conectores que generan imágenes, video, audio o voz conservan sus reglas
+propias.
 
 ## Flujo y límites
 

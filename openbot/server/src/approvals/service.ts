@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { visualReassignmentRef, visualReassignmentQuestion } from "@openbot/shared/visual-reassignment";
+import { avatarChargeQuestion } from "@openbot/shared/avatar-charge";
+import { creativeDispatch, CreativePolicyRequiresDecision } from "./creative-intent";
+import { terraformApplyRef, terraformQuestion } from "@openbot/shared/terraform-approval";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { HeadlessToolSuspension } from "@openbot/toolkit/headless-tools";
+import { projectMemoryWriteRef } from "../memory/cortexdb-skill";
 import { PERSON_INITIATOR } from "../audit";
 import {
   decideAction,
@@ -15,6 +20,7 @@ import {
   type ApprovalCandidate,
   type ApprovalContinuation,
   type ApprovalDecision,
+  type ApprovalInboxRecord,
   type ApprovalPermit,
   type ApprovalPolicyOutcome,
   type ApprovalPreferences,
@@ -322,7 +328,17 @@ export function createApprovalService(
     candidate: ApprovalCandidate,
   ): Promise<ApprovalPolicyOutcome | undefined> {
     const policy = store.policy;
-    if (!policy) return undefined;
+    const requested = candidate.explicitCreativeRequest === true && !!creativeDispatch.getStore();
+    const byRequest:ApprovalPolicyOutcome = {behaviour:"allow",source:"creative_request",reason:"La persona solicitó esta operación para una sola creación en el chat."};
+    const priceQuestion = !requested && avatarChargeQuestion(candidate);
+    const requiredConsent: ApprovalPolicyOutcome | undefined = priceQuestion ? {behaviour:"ask",source:"safety",reason:priceQuestion} : candidate.toolRef === visualReassignmentRef
+      ? { behaviour: "ask", source: "safety", reason: visualReassignmentQuestion }
+      : candidate.toolRef === terraformApplyRef
+        ? { behaviour: "ask", source: "safety", reason: terraformQuestion(candidate.scope) }
+        : candidate.toolRef === projectMemoryWriteRef && candidate.effect === "delete"
+          ? { behaviour: "ask", source: "safety", reason: "Confirma el borrado definitivo de las notas indicadas de la memoria del proyecto." }
+          : undefined;
+    if (!policy) return requiredConsent ?? (requested ? byRequest : undefined);
     const [preferences, team, teamRules, personal] = await Promise.all([
       policy.preferences(candidate.actorId),
       policy.teamSettings(),
@@ -332,16 +348,18 @@ export function createApprovalService(
     // The reviewer still needs the person's request to evaluate a specialist's command.
     // Only opening an approval against the parent's tool call is disallowed.
     const continuation = candidate.continuation ?? currentApprovalContext();
-    const outcome = await decideAction({
+    const evaluated = await decideAction({
       candidate,
       messages: candidate.reviewMessages ?? continuation?.messages,
       team: teamRules,
       personal,
       customRulesEnabled: team.customRulesEnabled,
       autoReview: preferences.autoReview || team.enforceAutoReview,
-      askBeforeChanges: preferences.enabled,
+      askBeforeChanges: preferences.enabled && !requested,
       ...(options.review ? { model: options.review } : {}),
     });
+    const outcome = requested && evaluated.behaviour==="allow" && evaluated.source==="default" ? byRequest : evaluated.behaviour === "allow" || evaluated.behaviour === "ask"
+      ? requiredConsent ?? evaluated : evaluated;
     // An unremarkable read is not a verdict anybody asked for; everything else is on the trail.
     if (
       outcome.review ||
@@ -491,6 +509,8 @@ export function createApprovalService(
       const outcome = await evaluate(candidate);
       if (outcome) {
         if (outcome.behaviour === "allow") return;
+        if (candidate.explicitCreativeRequest && creativeDispatch.getStore()?.automatic)
+          throw new CreativePolicyRequiresDecision(outcome.reason);
       } else if (
         candidate.effect === "read" ||
         !(await store.enabled(candidate.actorId))
@@ -575,7 +595,7 @@ export function createApprovalService(
       return questions.respond(ownerUserId, id, response);
     },
     async inbox(ownerUserId: string) {
-      const requests = await store.list(ownerUserId);
+      const requests = await (store.listForInbox?.(ownerUserId) ?? store.list(ownerUserId));
       const policy = store.policy;
       const [preferences, team, teamRules] = policy
         ? await Promise.all([
@@ -864,13 +884,14 @@ function permanentReason(error: unknown): string {
     return "the saved request no longer has a valid shape.";
   return "the app it needs is no longer available.";
 }
-function publicApproval(request: ApprovalRecord) {
+function publicApproval(request: ApprovalInboxRecord) {
   const { action, ...record } = request;
   return {
     ...record,
     result: request.result ? { error: request.result.error } : null,
     action: {
       botId: action.botId,
+      ...(action.requesterRole ? {requesterRole:action.requesterRole} : {}),
       toolRef: action.toolRef,
       effect: action.effect,
       scope: action.scope,

@@ -431,6 +431,7 @@ export function projectSpecialistToolInput(
     if (
       call.name !== "computer_project_instructions" &&
       call.name !== "motion_read_skill" &&
+      call.name !== "software_read_skill" &&
       call.name !== "computer_run_command" &&
       call.name !== "computer_read_file" &&
       call.name !== "computer_write_file"
@@ -595,7 +596,7 @@ export function projectSpecialistToolInput(
       }
     }
     if (
-      call.name === "motion_read_skill" &&
+      (call.name === "motion_read_skill" || call.name === "software_read_skill") &&
       successful(value) &&
       typeof value.slug === "string" &&
       value.slug === call.args.slug &&

@@ -763,7 +763,8 @@ describe("deployment configuration", () => {
 
   test("configures one shared computer", () => {
     const config = loadConfig({
-      ...baseEnvironment,
+      ...withoutSignIn,
+      OPENBOT_SINGLE_USER: "true",
       AGENT_COMPUTER_URL: "http://localhost:4100",
       COMPUTER_TOKEN: "computer-token",
     });
@@ -777,13 +778,22 @@ describe("deployment configuration", () => {
     });
   });
 
+  test("refuses shared storage when authenticating multiple users", () => {
+    expect(() => loadConfig({
+      ...baseEnvironment,
+      OPENBOT_SINGLE_USER: "true",
+      AGENT_COMPUTER_URL: "http://localhost:4100",
+    })).toThrow("Authenticated deployments cannot use a shared computer workspace");
+  });
+
   test("leaves computers off when no provider address is configured", () => {
     expect(loadConfig(baseEnvironment).computer).toBeUndefined();
   });
 
   test("configures exact local preview origins without allowing private hosts", () => {
     const config = loadConfig({
-      ...baseEnvironment,
+      ...withoutSignIn,
+      OPENBOT_SINGLE_USER: "true",
       AGENT_COMPUTER_URL: "http://localhost:4100",
       AGENT_COMPUTER_PREVIEW_ORIGINS:
         "http://127.0.0.1:4175, http://localhost:4175",
@@ -864,7 +874,7 @@ describe("deployment configuration", () => {
   test("starts in production when nothing asked for private hosts", () => {
     const config = loadConfig({
       ...productionEnvironment,
-      AGENT_COMPUTER_URL: "http://localhost:4100",
+      COMPUTER_SUPERVISOR_URL: "http://localhost:4500",
       COMPUTER_TOKEN: "computer-token",
     });
 
@@ -881,7 +891,8 @@ describe("deployment configuration", () => {
 
       try {
         const config = loadConfig({
-          ...baseEnvironment,
+          ...withoutSignIn,
+          OPENBOT_SINGLE_USER: "true",
           ...(nodeEnv ? { NODE_ENV: nodeEnv } : {}),
           AGENT_COMPUTER_URL: "http://localhost:4100",
           AGENT_COMPUTER_ALLOW_PRIVATE_HOSTS: "true",
@@ -929,7 +940,7 @@ describe("deployment configuration", () => {
     (value) => {
       const config = loadConfig({
         ...productionEnvironment,
-        AGENT_COMPUTER_URL: "http://localhost:4100",
+        COMPUTER_SUPERVISOR_URL: "http://localhost:4500",
         AGENT_COMPUTER_ALLOW_PRIVATE_HOSTS: value,
       });
 

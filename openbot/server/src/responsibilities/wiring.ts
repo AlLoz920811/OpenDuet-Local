@@ -46,6 +46,7 @@ export function createServerResponsibilityEngine(deps: {
   buildAgentFor: Parameters<typeof createTurnRunner>[0]["buildAgentFor"];
   actorFor: (ownerUserId: string) => Promise<AgentActor>;
   computerGateway: ComputerGateway | undefined;
+  ownerOnlyComputers: boolean;
   agentProfileStore: AgentProfileStore;
   bootAuditStore: AuditStore;
   signInService: Parameters<typeof createHeadlessComputerTools>[0]["signIn"];
@@ -65,6 +66,7 @@ export function createServerResponsibilityEngine(deps: {
     buildAgentFor,
     actorFor,
     computerGateway,
+    ownerOnlyComputers,
     agentProfileStore,
     bootAuditStore,
     signInService,
@@ -105,6 +107,7 @@ export function createServerResponsibilityEngine(deps: {
                   .get(actor, context.agentId)
                   .catch(() => null),
                 actor,
+                ownerOnlyComputers,
               )
                 ? createHeadlessComputerTools({
                     gateway: computerGateway,

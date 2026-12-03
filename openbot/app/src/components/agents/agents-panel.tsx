@@ -1,3 +1,4 @@
+import { scoutTeam, softwareDevelopmentTeam } from "@openbot/shared/agent-names";
 import type {
   AgentModelsReport,
   ObservedRole,
@@ -12,6 +13,7 @@ import { DuetIcon } from "@/components/duet/icons";
 import { Button } from "@/components/ui/button";
 import { agentRunQuery } from "@/lib/agents/observability-queries";
 import { cn } from "@/lib/utils";
+import { AgentRoleLabel } from "./agent-role-label";
 
 const roles: Record<ObservedRole, { name: string; purpose: string }> = {
   orchestrator: {
@@ -23,6 +25,14 @@ const roles: Record<ObservedRole, { name: string; purpose: string }> = {
     purpose: "Diseño técnico y decisiones complejas.",
   },
   developer: { name: "Desarrollo", purpose: "Código, pruebas y correcciones." },
+  testing: {
+    name: "Testing",
+    purpose: "Diseña y ejecuta pruebas. Entrega los resultados y los pasos para reproducir fallos.",
+  },
+  software_qa: {
+    name: "QA de Software",
+    purpose: "Revisa criterios, cobertura y registros de ejecución para recomendar una decisión de calidad.",
+  },
   researcher: {
     name: "Investigación",
     purpose: "Búsqueda y contraste de fuentes públicas.",
@@ -48,6 +58,9 @@ const roles: Record<ObservedRole, { name: string; purpose: string }> = {
     name: "Productividad",
     purpose: "Correo, calendario y organización.",
   },
+  scout_prospector: { name: "Prospector B2B", purpose: "Consulta empresas en Apollo." },
+  scout_verifier: { name: "Verificador de Compras", purpose: "Contrasta solicitudes y plazos con las fuentes del comprador." },
+  scout_analyst: { name: "Analista Comercial", purpose: "Evalúa el encaje de las oportunidades con la oferta de EMULINT." },
   director: {
     name: "Director",
     purpose: "Define el brief, los capítulos y los criterios de entrega.",
@@ -60,6 +73,7 @@ const roles: Record<ObservedRole, { name: string; purpose: string }> = {
     name: "Artista",
     purpose: "Prepara imágenes y conserva la identidad visual.",
   },
+  tecnico_render: { name: "Técnico de Render", purpose: "Exporta escenas aprobadas y verifica el video." },
   modelador: {
     name: "Modelador",
     purpose: "Construye escenas, geometría y cámaras en Blender.",
@@ -241,7 +255,9 @@ export function AgentCatalog({
             <div key={role} className="py-4" data-agent-role={role}>
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <h3 className="text-sm font-semibold">
-                  {roleName(role, report)}
+                  <AgentRoleLabel role={role}>
+                    {roleName(role, report)}
+                  </AgentRoleLabel>
                 </h3>
               </div>
               <p className="mt-1 break-all text-sm text-duet-ink">
@@ -267,6 +283,10 @@ export function AgentCatalog({
                     profile?.purpose ??
                     "Perfil configurado por el servidor."}
                 </p>
+                {softwareDevelopmentTeam.roles.has(role) && (
+                  <p className="mt-1">{softwareDevelopmentTeam.name}</p>
+                )}
+                {scoutTeam.roles.has(role) && <p className="mt-1">{scoutTeam.name}</p>}
                 {skills && (
                   <details className="mt-2">
                     <summary className="min-h-11 cursor-pointer content-center rounded-sm focus-visible:outline-2 focus-visible:outline-duet-accent">
@@ -482,7 +502,9 @@ export function WorkflowInspection({
             <li key={task.id} className="py-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold">
-                  {roleName(task.role, report)}
+                  <AgentRoleLabel role={task.role}>
+                    {roleName(task.role, report)}
+                  </AgentRoleLabel>
                 </h4>
                 <WorkBadge status={task.status} />
               </div>
@@ -560,7 +582,6 @@ export function WorkflowInspection({
           </ol>
         </details>
       ) : null}
-      <p className="mt-4 break-all text-xs text-duet-ink-2">Flujo {run.id}</p>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Message } from "@ag-ui/client";
 import { AbstractAgent, EventType } from "@ag-ui/client";
+import { ORCHESTRATOR_FAILURE_METADATA, pilotExecution } from "@openbot/shared/pilot-execution";
 import {
   HeadlessToolSuspension,
   OPENBOT_WAITING_METADATA,
@@ -88,7 +89,7 @@ class FakeAgent extends AbstractAgent {
 }
 
 type Observer = {
-  next: (event: { type: string; message?: string }) => void;
+  next: (event: { type: string; message?: string; metadata?: Record<string, unknown> }) => void;
   error: (error: unknown) => void;
   complete: () => void;
 };
@@ -110,7 +111,10 @@ const answers: Driver = ({ agent, observer }) => {
 
 function harness(options: {
   history?: HistoryRow[];
+  beforeHistory?: () => Promise<void>;
+  onAgentBuild?: () => void;
   historyFails?: () => Error;
+  beforeThread?: () => void;
   /** What the acquire call does. A thunk that throws, for the same reason `renew` is one. */
   acquireFails?: () => Error;
   /** Hold acquisition open to exercise cancellation while the platform grants the lock. */
@@ -162,10 +166,12 @@ function harness(options: {
     }) => {
       order.push("getOrCreateThread");
       calls.threads.push(params);
+      options.beforeThread?.();
       return { thread: { id: params.threadId }, created: false };
     },
     getThreadMessages: async () => {
       order.push("getThreadMessages");
+      await options.beforeHistory?.();
       if (options.historyFails) throw options.historyFails();
       return { messages: options.history ?? [] };
     },
@@ -246,6 +252,7 @@ function harness(options: {
       : {}),
     buildAgentFor: async (input) => {
       builtFor.push(input);
+      options.onAgentBuild?.();
       return agent;
     },
     ...(options.turnTimeoutMs === undefined
@@ -284,6 +291,43 @@ const THREE_ROWS: HistoryRow[] = [
 ];
 
 describe("a routine's headless turn", () => {
+  test("retries a temporary thread gateway error before taking the lock or running", async () => {
+    let first = true;
+    const { run, calls } = harness({
+      beforeThread: () => {
+        if (!first) return;
+        first = false;
+        throw Object.assign(new Error("Gateway unavailable"), { name: "PlatformRequestError", status: 502 });
+      },
+    });
+    await run();
+    expect(calls.threads).toHaveLength(2);
+    expect(calls.threads[0]).toEqual(calls.threads[1]);
+    expect(calls.acquired).toHaveLength(1);
+    expect(calls.runs).toHaveLength(1);
+  });
+
+  test("resolves the admitted bot while history is in flight, and waits for both before execution", async () => {
+    const gate = Promise.withResolvers<void>();
+    const building = Promise.withResolvers<void>();
+    const { run, calls, agent } = harness({
+      history: THREE_ROWS,
+      beforeHistory: () => gate.promise,
+      onAgentBuild: () => building.resolve(),
+    });
+    const result = run();
+    try {
+      await building.promise;
+      expect(calls.acquired).toHaveLength(0);
+      expect(calls.runs).toHaveLength(0);
+    } finally {
+      gate.resolve();
+    }
+    await result;
+    expect(agent.messages[0]?.id).toBe("m1");
+    expect(calls.runs).toHaveLength(1);
+  });
+
   test("creates the thread, takes the lock, then runs — in that order", async () => {
     const { run, order, calls } = harness({});
 
@@ -1231,6 +1275,30 @@ describe("a RUN_ERROR through next", () => {
     await expect(run()).rejects.toThrow("the model refused");
     expect(calls.cleaned).toHaveLength(1);
   });
+});
+
+test("a persisted OpenDuet failure reply keeps an unattended turn failed and can reach a chat job", async () => {
+  const text = "El turno terminó con un fallo.";
+  const fixture = () => harness({
+    drive: ({ agent, observer }) => {
+      agent.messages.push({ id: "failure-summary", role: "assistant", content: text });
+      observer.next({ type: EventType.RUN_FINISHED,
+        metadata: { [ORCHESTRATOR_FAILURE_METADATA]: true } });
+      observer.complete();
+    },
+  });
+  const routine = fixture();
+  await expect(routine.run({ agentId: "openduet" })).rejects.toThrow("El resumen quedó en la conversación.");
+  expect(routine.agent.messages.at(-1)?.content).toBe(text);
+  expect(routine.calls.cleaned).toHaveLength(1);
+
+  const chat = fixture();
+  const reply = await pilotExecution.run({
+    checkpoint: async () => {},
+    useModel: (_model, _signal, operation) => operation(),
+    recordWorkflowResult() {},
+  }, () => chat.run({ agentId: "openduet" }));
+  expect(reply.replyText).toBe(text);
 });
 
 describe("what the trail is told started the turn", () => {

@@ -303,6 +303,7 @@ export const channels = pgTable(
       onDelete: "set null",
     }),
     override: jsonb("override"),
+    workspaceFolder: text("workspace_folder"),
     /** A few words about the conversation. Channel grain like `last_message`; null is ordinary. */
     summary: text("summary"),
     /** When the summary above was written, so a later change can decide whether to redo it. */

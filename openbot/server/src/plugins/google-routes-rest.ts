@@ -1,19 +1,21 @@
 import { z } from "zod";
+import { compactRouteShape, mapPoint } from "@openbot/shared/route-map";
 import { markUntrusted } from "../untrusted-content";
 import type { McpCallResult, McpTool } from "./mcp";
+import { routeBackup } from "./route-backups";
 
 export const GOOGLE_ROUTES_TOOL = "compute_route_with_traffic";
 const ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes";
 const FIELD_MASK =
-  "routes.description,routes.routeLabels,routes.distanceMeters,routes.duration,routes.staticDuration";
+  "routes.description,routes.routeLabels,routes.distanceMeters,routes.duration,routes.staticDuration,routes.polyline.geoJsonLinestring";
 
 const location = z.string().trim().min(1).max(500);
 const routeInput = z.strictObject({
   origin: location.describe(
-    "Dirección, latitud,longitud o place_id:ID del origen.",
+    "Dirección, latitud,longitud, place_id:ID o places/ID del origen.",
   ),
   destination: location.describe(
-    "Dirección, latitud,longitud o place_id:ID del destino.",
+    "Dirección, latitud,longitud, place_id:ID o places/ID del destino.",
   ),
   departureTime: z.iso
     .datetime({ offset: true })
@@ -34,6 +36,9 @@ const responseSchema = z.object({
         distanceMeters: z.number().int().nonnegative(),
         duration: seconds,
         staticDuration: seconds,
+          polyline: z.object({
+            geoJsonLinestring: z.object({ coordinates: z.array(mapPoint) }),
+          }).optional().catch(undefined),
       }),
     )
     .max(3)
@@ -47,7 +52,7 @@ export async function listTools(): Promise<McpTool[]> {
     {
       name: GOOGLE_ROUTES_TOOL,
       description:
-        "Consulta una ruta de automóvil con tráfico actual de Google Routes. Devuelve distancia, duración estimada, referencia sin tráfico en vivo y enlace de Google Maps. Para salir ahora, omite departureTime. Usa exclusivamente los datos devueltos y muestra la hora de consulta. Cada llamada consume una solicitud de la cuota diaria. No repitas automáticamente una consulta fallida.",
+        "Consulta una ruta de automóvil con tráfico actual. Intenta Google Routes y, ante un fallo, Azure Maps y Amazon Location Service cuando estén configurados. Devuelve proveedor, distancia, duración estimada y hora de consulta. Para salir ahora, omite departureTime. Prefiere direcciones completas o coordenadas para permitir el respaldo. Una llamada consulta como máximo una ruta por proveedor. Usa exclusivamente los datos devueltos y evita repetir una consulta fallida.",
       inputSchema: z.toJSONSchema(routeInput),
     },
   ];
@@ -55,6 +60,10 @@ export async function listTools(): Promise<McpTool[]> {
 
 function failure(text: string): McpCallResult {
   return { text, isError: true, truncated: false };
+}
+
+function normalizePlaceReference(value: string) {
+  return value.startsWith("places/") ? "place_id:" + value.slice("places/".length) : value;
 }
 
 function waypoint(value: string) {
@@ -78,10 +87,11 @@ export async function callTool(
   connection: { url: string; token?: string },
   toolName: string,
   args: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<McpCallResult> {
   if (toolName !== GOOGLE_ROUTES_TOOL)
     return failure("Google Routes solo admite consultar rutas con tráfico.");
-  if (connection.url !== ROUTES_URL || !connection.token)
+  if (connection.url !== ROUTES_URL)
     return failure(
       "Configura la credencial de Google Routes en Conexiones de administrador.",
     );
@@ -90,7 +100,11 @@ export async function callTool(
     return failure(
       "Indica origen y destino válidos y una salida ISO 8601 con zona horaria cuando corresponda.",
     );
-  const input = parsed.data;
+  const input = {
+    ...parsed.data,
+    origin: normalizePlaceReference(parsed.data.origin),
+    destination: normalizePlaceReference(parsed.data.destination),
+  };
   if (input.departureTime && Date.parse(input.departureTime) < Date.now())
     return failure(
       "La hora de salida debe ser futura. Para salir ahora, omite departureTime.",
@@ -103,6 +117,7 @@ export async function callTool(
       destination: waypoint(input.destination),
       travelMode: "DRIVE",
       routingPreference: "TRAFFIC_AWARE_OPTIMAL",
+      polylineEncoding: "GEO_JSON_LINESTRING",
       computeAlternativeRoutes: input.alternatives ?? false,
       languageCode: "es-MX",
       units: "METRIC",
@@ -114,6 +129,17 @@ export async function callTool(
     );
   }
 
+  const primary = connection.token
+    ? await googleRoutes(connection.token, body, input)
+    : failure("Configura la credencial de Google Routes en Conexiones de administrador.");
+  return primary.isError ? routeBackup(input, primary, env) : primary;
+}
+
+async function googleRoutes(
+  token: string,
+  body: Record<string, unknown>,
+  input: z.infer<typeof routeInput>,
+): Promise<McpCallResult> {
   const queriedAt = new Date().toISOString();
   let response: Response;
   try {
@@ -121,7 +147,7 @@ export async function callTool(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Goog-Api-Key": connection.token,
+        "X-Goog-Api-Key": token,
         "X-Goog-FieldMask": FIELD_MASK,
       },
       body: JSON.stringify(body),
@@ -184,6 +210,7 @@ export async function callTool(
           distanceMeters: route.distanceMeters,
           durationSeconds: Number(route.duration.slice(0, -1)),
           staticDurationSeconds: Number(route.staticDuration.slice(0, -1)),
+          shape: compactRouteShape(route.polyline?.geoJsonLinestring.coordinates ?? []),
         })),
       }),
       "Google Routes",

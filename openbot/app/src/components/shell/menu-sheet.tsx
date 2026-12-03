@@ -50,8 +50,6 @@ const MANAGE_PAGES: Page[] = [
   { label: "Habilidades", to: "/capabilities/skills", icon: "box" },
   { label: "Memoria", to: "/capabilities/memory", icon: "bulb" },
   { label: "Tareas programadas", to: "/tasks", icon: "repeat" },
-  { label: "Crear", to: "/make", icon: "sparkle" },
-  { label: "Agentes", to: "/agents", icon: "agents" },
   { label: "Consumo", to: "/usage", icon: "activity" },
   {
     label: "Reglas de aprobación",

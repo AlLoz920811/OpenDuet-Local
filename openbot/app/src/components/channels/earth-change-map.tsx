@@ -118,7 +118,7 @@ export function EarthChangeMap({ data }: { data: MapData }) {
     <section
       className="min-w-0 space-y-3"
       data-slot="earth-change-map"
-      aria-label="Mapa AlphaEarth del Jardín Zenea"
+      aria-label="Mapa de cambios del terreno"
     >
       <div className="space-y-1">
         <h3 className="font-semibold text-base text-foreground">

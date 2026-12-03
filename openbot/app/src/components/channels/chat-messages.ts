@@ -1,3 +1,4 @@
+import { displayedMessage } from "./message-revisions";
 import type { ActivityMessage, Message, ToolCall } from "@ag-ui/core";
 import { classifyAttachment } from "@/lib/channels/attachments";
 import { asText, REFUSAL_MARKER } from "@/lib/plugins/tool-result";
@@ -504,7 +505,7 @@ export function toVisibleChatItems(
             kind: "text",
             id: message.id,
             role: "user",
-            text,
+            text: displayedMessage(message.id, text),
             ...(taskInput ? { taskInput } : {}),
           },
         ]

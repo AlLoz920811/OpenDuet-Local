@@ -6,6 +6,8 @@ import { RESEARCH_TOOLS, type ResearchRole } from "@openbot/shared/research";
 import { LOAD_TOOLS } from "@openbot/shared/tool-catalog";
 import { type GrantedTool, parametersFor } from "@openbot/toolkit/granted-tool";
 import { HeadlessToolSuspension } from "@openbot/toolkit/headless-tools";
+import { isPrivateAnimationRef } from "./private-animation-image";
+import { higgsfieldSpecialistRefs } from "./higgsfield-creative";
 import { ApprovalRefusedError } from "../approvals/types";
 import type { AuditInitiator } from "../audit";
 import { markUntrusted } from "../untrusted-content";
@@ -15,6 +17,7 @@ import {
   researchRoleFor,
 } from "./catalogue";
 import type { SelectableSkill } from "./selection";
+import { CALENDAR_CREATE_MEET } from "./google-calendar-write";
 import {
   isDeploymentFault,
   PluginRefusedError,
@@ -144,6 +147,11 @@ export function grantedToolGuidance(
       ([system, names]) =>
         `- ${system}: ${options.lazyCatalog ? `${names.length} granted tools` : names.join(", ")}`,
     ),
+    ...(reaching.some((tool) => tool.ref === `google-workspace/${CALENDAR_CREATE_MEET}`)
+      ? [
+          "For a request to create a Google Meet meeting, use calendar_create_meet_event, or delegate it to productivity with that required tool. Preserve the event details and use calendar_get_event to verify a pending Meet link without creating the event again.",
+        ]
+      : []),
     ...(reaching.some((tool) => tool.ref === "routines/create_routine")
       ? [
           "For a request to schedule work in chat on one date, use routines/create_routine with runAt. Preserve the date, time, timezone and destination through delegation and approval. Report the saved schedule after the tool confirms creation.",
@@ -298,15 +306,24 @@ export async function grantedTools(options: {
   store: PluginStore;
   botId: string;
   actorId: string;
+  onlyMcpRefs?: readonly string[];
+  includeCreativeSpecialistTools?: boolean;
   initiator?: AuditInitiator;
   localSchedulingZone?: string;
   /** Whose account a call reaches, when not the asker's; see `callTool`'s `credentialActorId`. */
   credentialActorFor?: (ref: string) => Promise<string>;
 }): Promise<GrantedTool[]> {
   const { store, botId, actorId, initiator, credentialActorFor } = options;
-  const granted = await store.listForAgent(botId);
+  const granted = await store.listForAgent(botId, options.onlyMcpRefs);
 
-  return granted.tools.map((tool) => ({
+  return granted.tools.filter((tool) => {
+    if (tool.ref.startsWith("fal/"))
+      return options.includeCreativeSpecialistTools === true &&
+        ["openduet", "your-agent"].includes(botId) && tool.ref === "fal/get_pricing";
+    if (!["openduet", "your-agent"].includes(botId)) return true;
+    if (isPrivateAnimationRef(tool.ref)) return false;
+    return options.includeCreativeSpecialistTools || !higgsfieldSpecialistRefs.includes(tool.ref);
+  }).map((tool) => ({
     name: tool.toolName,
     ref: tool.ref,
     initiator,

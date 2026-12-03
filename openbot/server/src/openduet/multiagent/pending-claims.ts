@@ -3,7 +3,7 @@ import { modelBudgetPolicy } from "@openbot/shared/model-budget";
 import { z } from "zod";
 import { headlessTurnRefusal } from "../../admin/controls";
 import { isOfficialPageUrl, type ResearchEvidence } from "../research-evidence";
-import { agentModels, WorkflowWaiting } from "./contracts";
+import { agentModels, agentModelRef, WorkflowWaiting } from "./contracts";
 import { type ModelCall, responseText } from "./models";
 
 export const pendingClaimSchema = z.strictObject({
@@ -183,7 +183,7 @@ export function createPendingClaimEvaluator(
     const refusal = await headlessTurnRefusal({
       ownerUserId: ownerId,
       agentId: botId,
-      model: `openai/${model.model}`,
+      model: agentModelRef(model.model),
     });
     if (refusal) throw new WorkflowWaiting(refusal);
     const sourcePages = new Map<

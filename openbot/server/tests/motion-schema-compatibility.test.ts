@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
 import { parametersFor } from "@openbot/toolkit/granted-tool";
 import { z } from "zod";
-import { responseToolSchema } from "../src/openduet/multiagent/runners";
+import { responseToolSchema, vertexToolSchema } from "../src/openduet/multiagent/runners";
 import { BLENDER_TOOLS, blenderSchemas } from "../src/plugins/blender-local";
+
+test("Vertex can load the scene declaration with structured results and keeps fixed vectors", () => {
+  const original = z.toJSONSchema(blenderSchemas.create_scene);
+  const projected = vertexToolSchema(original) as typeof original;
+  expect(projected.properties!.objects).toMatchObject({description: "At most 32 items."});
+  expect(projected.properties!.objects).not.toHaveProperty("maxItems");
+  expect(original.properties!.objects).toMatchObject({maxItems:32});
+  expect(projected.properties!.camera).toMatchObject({properties:{location:{minItems:3,maxItems:3}}});
+});
 
 function inspect(
   value: unknown,
@@ -29,7 +38,7 @@ test("real Blender grant roundtrip produces Responses-compatible schemas with ru
       expect(node).not.toHaveProperty("default");
     });
     expect(roundtrip).toEqual(z.toJSONSchema(granted)); // No original mutation.
-    if (tool.name === "inspect_scene" || tool.name === "render_preview") {
+    if (["inspect_scene", "render_preview", "render_animation"].includes(tool.name)) {
       const sceneId = (
         normalized.properties as Record<string, Record<string, unknown>>
       ).sceneId!;

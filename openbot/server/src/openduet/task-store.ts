@@ -1,4 +1,5 @@
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "@openbot/shared/attachments";
+import { locationFailureMessages } from "@openbot/shared/location-permission";
 import type { DurableTaskReply } from "@openbot/shared/task-reply";
 import { sanitizeThumbnail } from "@openbot/shared/thumbnail";
 import { randomUUID } from "node:crypto";
@@ -17,12 +18,14 @@ import type { Database } from "../db/client";
 import {
   approvalRequests,
   channels,
+  chatJobs,
   intelligenceChannelMappings,
   workItems,
 } from "../db/schema";
 import { type OpenDuetTaskOrigin, openduetTasks } from "../db/schema/openduet";
 import {
   PROACTIVE_TASK_KIND,
+  CHAT_JOB_KIND,
   replyEnding,
   replyTail,
   TASK_RUNS,
@@ -287,11 +290,21 @@ export function createTaskStore(
         sourceId: channels.lastMessageSourceId,
         needsInput: channels.lastMessageNeedsInput,
         afterResolution: sql<boolean>`coalesce(${channels.lastMessageAt} > ${openduetTasks.resolvedAt}, true)`,
+        locationFailure: chatJobs.answer,
+        locationFailedAt: chatJobs.created,
       })
       .from(channels)
       .innerJoin(openduetTasks, eq(openduetTasks.channelId, channels.id))
+      .leftJoin(chatJobs, and(
+        eq(chatJobs.id, openduetTasks.id),
+        eq(chatJobs.phase, "failed"),
+        inArray(chatJobs.answer, Object.values(locationFailureMessages)),
+      ))
       .where(inArray(channels.id, channelIds));
     const taskOfChannelId = new Map(rows.map((row) => [row.channelId, row.id]));
+    const blockedLocation = new Map(
+      lastSaid.filter((row) => row.locationFailure).map((row) => [row.id, row]),
+    );
     for (const said of lastSaid) {
       const entry = state.get(taskOfChannelId.get(said.id) ?? "");
       // The ask a turn starts on is the task itself, not a step: "Just started" says that better.
@@ -418,7 +431,7 @@ export function createTaskStore(
         .leftJoin(openduetTasks, eq(openduetTasks.id, payload("taskId")))
         .where(
           and(
-            eq(workItems.kind, PROACTIVE_TASK_KIND),
+            inArray(workItems.kind, [PROACTIVE_TASK_KIND,CHAT_JOB_KIND]),
             or(
               inArray(
                 payload("taskId"),
@@ -581,6 +594,12 @@ export function createTaskStore(
       const turn = unfinished.get(row.id) ?? latestOutcome.get(row.id);
       entry.turnInput = turn?.input ?? null;
       if (!turn) {
+        const blocked = blockedLocation.get(row.channelId);
+        if (blocked?.locationFailure) {
+          entry.failure = blocked.locationFailure;
+          entry.failedAt = blocked.locationFailedAt;
+          continue;
+        }
         /*
          * Opened, and its turn not queued yet: the moment between the two writes that start a task.
          * Past that, it never will be, so it failed to start rather than reading Working for ever.

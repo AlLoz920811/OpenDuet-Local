@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FILE_LIST_DESCRIPTION } from "@openbot/shared/file-list";
 import { FILE_READ_RANGE_DESCRIPTION } from "@openbot/shared/file-read";
 import {
   PROJECT_INSTRUCTIONS_DESCRIPTION,
@@ -18,6 +19,7 @@ import {
 import {
   type ControlState,
   instructionsRevisionSchema,
+  listFilesInputSchema,
   projectPathsSchema,
   readFileInputSchema,
   viewportInputSchema,
@@ -195,8 +197,8 @@ export function createHeadlessComputerTools(options: {
     ),
     tool(
       "computer_list_files",
-      "List files and folders in your workspace. Call first before reading an uncertain filename.",
-      z.strictObject({ path: z.string().optional() }),
+      FILE_LIST_DESCRIPTION,
+      listFilesInputSchema,
       async (input) => ({
         ok: true,
         ...(await gateway.listFiles(botId, actor, input)),
@@ -216,9 +218,10 @@ export function createHeadlessComputerTools(options: {
       PROJECT_INSTRUCTIONS_DESCRIPTION,
       z.strictObject({
         paths: projectPathsSchema,
+        directory: z.boolean().optional(),
         shell: z.boolean().optional(),
       }),
-      async ({ paths, shell }, { signal }) => ({
+      async ({ paths, shell, directory }, { signal }) => ({
         ok: true,
         ...(await gateway.projectInstructions(
           botId,
@@ -226,6 +229,7 @@ export function createHeadlessComputerTools(options: {
           paths,
           signal,
           shell,
+          directory,
         )),
       }),
     ),
@@ -248,6 +252,7 @@ export function createHeadlessComputerTools(options: {
       "Run Bash. Workspace writes are blocked until their AGENTS.md guides are reviewed. For known paths, call computer_project_instructions with shell=true. Otherwise the command reports detected blocked paths and their guides. Apply those guides before retrying with instructionsRevision. Do not repeat effects that already ran.",
       z.strictObject({
         command: text,
+        operationKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
         projectPaths: projectPathsSchema.optional(),
         instructionsRevision: instructionsRevisionSchema.optional(),
       }),

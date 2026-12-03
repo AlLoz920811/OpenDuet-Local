@@ -18,6 +18,7 @@ import { readMorningBrief } from "@openbot/shared/morning-brief";
 import { readFiring } from "@openbot/shared/routine-firing";
 import { readTaskBrief } from "@openbot/shared/task-brief";
 import type { Database } from "../db/client";
+import { conversationalGreeting } from "../agents/greeting";
 import {
   channelMemberships,
   channels,
@@ -249,11 +250,11 @@ async function summariseOne(
   // No member holds a thread for this channel yet, so there is nothing to read — yet.
   if (!owner) return "not yet";
 
-  const excerpt = await openingOf(options.transcript, owner);
-  if (!excerpt) return "not yet";
+  const opening = await openingOf(options.transcript, owner);
+  if (!opening) return "not yet";
 
   // Final, unlike the two above: no key or nothing usable does not change a minute later.
-  const answer = await options.title(excerpt);
+  const answer = "title" in opening ? opening.title : await options.title(opening.excerpt);
   if (!answer) return "nothing to name it with";
 
   const title = oneLine(
@@ -301,7 +302,7 @@ async function summariseOne(
 async function openingOf(
   transcript: ThreadTranscript,
   owner: { threadId: string; userId: string },
-): Promise<string | null> {
+): Promise<{ title: string } | { excerpt: string } | null> {
   const history = await transcript.getThreadMessages({
     threadId: owner.threadId,
     userId: owner.userId,
@@ -325,6 +326,9 @@ async function openingOf(
 
   const rawAsked = textOf(question.content);
   if (!rawAsked) return null;
+  // The same greeting that needed no inference in chat can name its own conversation.
+  const greeting = conversationalGreeting(question.content);
+  if (greeting) return { title: greeting.title };
   // A channel a routine opened has the firing frame wrapped around its first message, not a
   // person's words, and Chat's first day has the first-day frame around the request it sent for
   // them. A check-in the Bot started has its own frame and what it found under it, and a task's
@@ -341,10 +345,10 @@ async function openingOf(
     (hello ? describeChannelHello(hello) : rawAsked);
   const replied = answer ? textOf(answer.content) : "";
 
-  return oneLine(
+  return { excerpt: oneLine(
     replied ? `Asked: ${asked}\nAnswered: ${replied}` : `Asked: ${asked}`,
     MAX_EXCERPT_GRAPHEMES,
-  );
+  ) };
 }
 
 /* `content` is a string or an array of parts; anything else is no text, not `[object Object]`. */

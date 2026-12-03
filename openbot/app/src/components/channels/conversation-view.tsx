@@ -1,5 +1,6 @@
 import type { Message } from "@ag-ui/core";
 import type { Attachment } from "@copilotkit/react-core/v2";
+import { locationFailureMessages } from "@openbot/shared/location-permission";
 import { text } from "prompt-area/helpers";
 import {
   type ReactNode,
@@ -9,6 +10,11 @@ import {
   useRef,
   useState,
 } from "react";
+import type { TurnTimes } from "./turn-times";
+import { promptSuggestion } from "./prompt-suggestion";
+import { useLocationConsent } from "./current-location-dialog";
+import { AgentChatBubble } from "@/components/channels/chat-speaker";
+import { usePersonalBoard } from "@/components/shell/personal-board";
 import { ChatTranscript } from "@/components/channels/chat-transcript";
 import {
   type AgentOption,
@@ -41,6 +47,9 @@ import { newId } from "../../lib/new-id";
 
 export function ConversationView({
   messages,
+  times,
+  editable = false,
+  embedded = false,
   busy = false,
   notice,
   queuedNotice,
@@ -48,6 +57,7 @@ export function ConversationView({
   agents = [],
   commands,
   channelId,
+  locationConsent = false,
   disabled = false,
   pending = false,
   autoFocus = false,
@@ -66,6 +76,10 @@ export function ConversationView({
   folded = false,
 }: {
   messages: readonly Message[];
+  locationConsent?: boolean;
+  times?: TurnTimes;
+  editable?: boolean;
+  embedded?: boolean;
   busy?: boolean;
   /** Shown above the composer. An error, or why this conversation is read-only. */
   notice?: ReactNode;
@@ -150,6 +164,8 @@ export function ConversationView({
    */
   const [queued, setQueued] = useState<readonly QueuedMessage[]>([]);
   const queuedRef = useRef<readonly QueuedMessage[]>(queued);
+  const { ask: askLocation, notice: locationNotice } = useLocationConsent(locationConsent && !disabled, channelId);
+  const [locationFailureNotice, setLocationFailureNotice] = useState<string | null>(null);
 
   /*
    * In the shell the composer floats over the conversation, frosted, rather than below it, so the
@@ -218,6 +234,8 @@ export function ConversationView({
    */
   const [running, setRunning] = useState(false);
   const inFlight = pending || running;
+  const inFlightRef = useRef(inFlight);
+  inFlightRef.current = inFlight;
   const queueWaiting = inFlight && !disabled && queued.length > 0;
   useEffect(() => {
     onQueueWaiting?.(queueWaiting);
@@ -366,10 +384,29 @@ export function ConversationView({
     [apply],
   );
 
+  const availableBoard = usePersonalBoard();
+  const board = inShell && !embedded ? availableBoard : null;
+  const prepareDraft = useCallback((draft: ComposerDraft) => {
+    setLocationFailureNotice(null);
+    return askLocation(draft.text)?.then(async (result) => {
+      if (!result) return null;
+      if ("location" in result) return { ...draft, text: `${draft.text}\n\n${result.location}` };
+      if (board) {
+        try {
+          await board.reportLocationFailure(draft.text, result.failure);
+          return null;
+        } catch {
+          // The location stays private when the chat can't record the terminal response.
+        }
+      }
+      setLocationFailureNotice(locationFailureMessages[result.failure]);
+      return null;
+    });
+  }, [askLocation, board]);
   const start = async (draft: ComposerDraft) => {
     setRunning(true);
     try {
-      await onSubmit(draft);
+      if (!board || !(await board.send(draft))) await onSubmit(draft);
     } finally {
       setRunning(false);
     }
@@ -402,7 +439,7 @@ export function ConversationView({
        * not put the same words back in the box beside them.
        */
       const started = startRef.current(run).catch((error: unknown) => {
-        if (!isThreadBusyError(error)) throw error;
+        if (!isThreadBusyError(error) || run.revisionOf) throw error;
         apply({ busy: true, draft: run, id: newId(), type: "submit" });
       });
       /*
@@ -454,10 +491,14 @@ export function ConversationView({
        * put them back in, and the conversation's notice already says the turn failed, so the
        * rejection ends here rather than surfacing as an unhandled one.
        */
-      void submit(draft, inFlight)?.catch(() => undefined);
+      void (async () => {
+        const preparation = prepareDraft(draft);
+        const ready = preparation ? await preparation : draft;
+        if (ready) await submit(ready, inFlightRef.current);
+      })().catch(() => undefined);
       return true;
     },
-    [disabled, inFlight, queueWhileBusy, submit],
+    [disabled, inFlight, prepareDraft, queueWhileBusy, submit],
   );
 
   /*
@@ -565,6 +606,13 @@ export function ConversationView({
     });
   }, [apply, disabled, inFlight, restoreFailedRun]);
 
+  // The personal composer admits independent jobs while the parent channel restores its history.
+  const composerPending = board ? running : inFlight;
+  const suggestion = !disabled && !restoring && !busy && !composerPending &&
+    queued.length === 0 && serverQueued.length === 0 && (board || (!placeholder && !stopped))
+    ? board ? board.suggestion : promptSuggestion(messages)
+    : undefined;
+
   return (
     <div
       className={
@@ -593,12 +641,24 @@ export function ConversationView({
                     "max-w-none gap-[14px] px-4 pt-[100px] pb-[calc(var(--duet-dock,0px)+24px)] lg:max-w-3xl",
                 }
               : {})}
+            embedded={embedded}
+            {...(embedded ? {contentClassName:"max-w-none min-h-0 gap-3 p-0"} : {})}
+            tail={board?.transcripts}
             folded={folded}
             lead={lead}
             commandNames={(commands ?? [])
               .map((command) => command.name)
               .join(",")}
             messages={messages}
+            times={times}
+            pendingCalls={new Set(approvals?.flatMap((request) =>
+              request.status === "pending" && request.action.toolCallId ? [request.action.toolCallId] : []))}
+            onEdit={editable && !inFlight && !disabled && !queued.length && !serverQueued.length ? async (id, original, revised) => {
+              const draft = { ...toDraft([text(revised)]), revisionOf: { id, text: original } };
+              const preparation = prepareDraft(draft);
+              const ready = preparation ? await preparation : draft;
+              if (ready) await submit(ready, false);
+            } : undefined}
             onRemoveQueued={
               serverQueued.length
                 ? undefined
@@ -627,7 +687,7 @@ export function ConversationView({
           <PageSheetHost />
         </ConversationSendContext.Provider>
       </div>
-      <div
+      {!embedded && <div
         className={
           inShell
             ? "absolute inset-x-0 bottom-0 z-10 px-4 pb-[calc(var(--duet-tab-space,0px)+10px)] lg:mx-auto lg:max-w-3xl"
@@ -643,6 +703,13 @@ export function ConversationView({
           </p>
         ) : null}
         {notice}
+        {board?.banner}
+        {locationNotice}
+        {locationFailureNotice && (
+          <AgentChatBubble role="orchestrator" final>
+            <p role="status">{locationFailureNotice}</p>
+          </AgentChatBubble>
+        )}
         <Composer
           agents={agents}
           autoFocus={autoFocus}
@@ -655,7 +722,7 @@ export function ConversationView({
           disabled={disabled}
           droppedAttachments={droppedAttachments}
           onQueue={
-            queueWhileBusy
+            queueWhileBusy && !board
               ? (draft) => {
                   submit(draft, true);
                 }
@@ -670,8 +737,11 @@ export function ConversationView({
               : onStop
           }
           onSubmit={(draft) => submit(draft, false)}
+          prepareDraft={prepareDraft}
           {...(presence ? { onTextChange: presence.onTextChange } : {})}
-          {...(placeholder ? { placeholder } : {})}
+          placeholder={placeholder ?? "Escribe un mensaje…"}
+          suggestion={suggestion}
+          suggestionKey={board?.suggestionKey}
           /*
            * `inFlight` rather than the `pending` this was given. A drained turn is started from the
            * effect above rather than from the composer, so the composer's own send tracking knows
@@ -679,7 +749,8 @@ export function ConversationView({
            * as long as the drained run took to start, and the next thing typed would open a third
            * turn instead of joining the queue.
            */
-          pending={inFlight}
+          pending={composerPending}
+          successiveSubmissions={Boolean(board)}
           /*
            * THE HALF OF THE PER-MESSAGE CAP THE COMPOSER CANNOT SEE.
            *
@@ -710,9 +781,9 @@ export function ConversationView({
            * `inFlight` appears while there is still nothing to stop — the press is swallowed and the
            * message goes anyway.
            */
-          stoppable={stoppable ?? pending}
+          stoppable={board ? false : (stoppable ?? pending)}
         />
-      </div>
+      </div>}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { estimateTokens } from "./model-budget";
 
 export const LOAD_TOOLS = "load_tools";
 export const LOAD_TOOLS_DESCRIPTION =
-  "Load the full schemas of up to six tools from the available tool directory before calling them. This only changes which schemas are sent to the model; it grants no new permission. Load a new set when switching tasks.";
+  "Load schemas from the tool directory before calling them. List up to six names in priority order. If a schema is still absent, load it on its own. Loading changes neither permissions nor approvals.";
 export const LOAD_TOOLS_SCHEMA = {
   type: "object",
   properties: {
@@ -33,22 +33,31 @@ export function requestedTools(input: unknown): string[] {
 /** Full definitions remain executable under the original grants; only their transmission is lazy. */
 export function selectToolCatalog<
   T extends { name: string; description?: string },
->(tools: T[], requested: string[]) {
+>(tools: T[], requested: string[], alwaysAvailable: readonly string[] = [], maxTokens?: number) {
   if (
     !tools.some((tool) => tool.name === LOAD_TOOLS) ||
-    estimateTokens(tools) <= 4_000
+    estimateTokens(tools) <= Math.min(4_000, maxTokens ?? 4_000)
   )
     return { tools, directory: "" };
-  // The orchestrator must be able to delegate on its first step, without a separate catalogue turn.
-  const selected = new Set([
-    LOAD_TOOLS,
-    "run_multi_agent_workflow",
-    "resume_multi_agent_workflow",
-    "get_multi_agent_workflow",
-    "cancel_multi_agent_workflow",
-    "perform_workflow_action",
-    ...requested,
-  ]);
+  const selected = new Set([LOAD_TOOLS, ...alwaysAvailable]);
+  if (maxTokens === undefined) {
+    for (const name of ["run_multi_agent_workflow", "resume_multi_agent_workflow",
+      "get_multi_agent_workflow", "cancel_multi_agent_workflow", "perform_workflow_action", ...requested])
+      selected.add(name);
+  } else {
+    const byName = new Map(tools.map(tool => [tool.name, tool]));
+    let tokens = estimateTokens(tools.filter(tool => selected.has(tool.name)));
+    const priority = [...new Set(requested)].filter(name => byName.has(name));
+    for (const [index, name] of priority.entries()) {
+      if (selected.has(name)) continue;
+      const cost = estimateTokens([byName.get(name)]);
+      // A single explicitly requested schema may use the rest of the model's input allowance.
+      // The model call still checks its hard context limit before sending it.
+      if (tokens + cost > maxTokens && index > 0) continue;
+      selected.add(name);
+      tokens += cost;
+    }
+  }
   return {
     tools: tools.filter((tool) => selected.has(tool.name)),
     directory:
